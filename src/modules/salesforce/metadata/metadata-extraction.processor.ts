@@ -1,0 +1,304 @@
+import type { Logger } from "pino";
+import type { Env } from "../../../config/env.js";
+import { AppError } from "../../../middleware/error-handler.js";
+import type { createSalesforceService } from "../salesforce.service.js";
+import { MetadataExtractionJob } from "./models/metadata-extraction-job.model.js";
+import { SalesforceMetadataSnapshot } from "./models/salesforce-metadata-snapshot.model.js";
+import { SalesforceObjectMetadata } from "./models/salesforce-object-metadata.model.js";
+import { SalesforceFieldMetadata } from "./models/salesforce-field-metadata.model.js";
+import { SalesforceRelationshipMetadata } from "./models/salesforce-relationship-metadata.model.js";
+import { parseGlobalObjectSummary, parseObjectDescribe } from "./metadata-parser.js";
+import { mapPool } from "./retry.js";
+import { createSalesforceRestClient, type SalesforceRestClient } from "./salesforce-rest.client.js";
+import type { MetadataExtractionJobRunner } from "./metadata-queue.js";
+
+export type MetadataExtractionProcessorDeps = {
+  env: Env;
+  logger?: Logger;
+  salesforceService: ReturnType<typeof createSalesforceService>;
+  createRestClient?: (input: {
+    instanceUrl: string;
+    accessToken: string;
+  }) => SalesforceRestClient;
+};
+
+const OBJECT_INSERT_BATCH = 100;
+
+export function createMetadataExtractionProcessor(
+  deps: MetadataExtractionProcessorDeps,
+): MetadataExtractionJobRunner {
+  const createRest =
+    deps.createRestClient ??
+    ((input) =>
+      createSalesforceRestClient({
+        instanceUrl: input.instanceUrl,
+        accessToken: input.accessToken,
+        apiVersion: deps.env.SALESFORCE_API_VERSION,
+        maxAttempts: deps.env.SALESFORCE_METADATA_MAX_RETRIES,
+      }));
+
+  async function withTokenRefresh<T>(
+    jobId: string,
+    action: (client: SalesforceRestClient) => Promise<T>,
+  ): Promise<T> {
+    const job = await MetadataExtractionJob.findById(jobId);
+    if (!job) {
+      throw new AppError("Metadata extraction job not found", 404);
+    }
+
+    const connection = await deps.salesforceService.ensureConnectionAccessToken(
+      job.workspaceId.toString(),
+      job.createdBy.toString(),
+      job.salesforceConnectionId.toString(),
+    );
+
+    const client = createRest({
+      instanceUrl: connection.instanceUrl,
+      accessToken: connection.accessToken,
+    });
+
+    try {
+      return await action(client);
+    } catch (error) {
+      if (!(error instanceof AppError) || error.statusCode !== 401) {
+        throw error;
+      }
+
+      await deps.salesforceService.refreshConnectionInternal(
+        job.workspaceId.toString(),
+        job.salesforceConnectionId.toString(),
+      );
+
+      const refreshed = await deps.salesforceService.ensureConnectionAccessToken(
+        job.workspaceId.toString(),
+        job.createdBy.toString(),
+        job.salesforceConnectionId.toString(),
+      );
+
+      const retryClient = createRest({
+        instanceUrl: refreshed.instanceUrl,
+        accessToken: refreshed.accessToken,
+      });
+      return action(retryClient);
+    }
+  }
+
+  async function run(jobId: string): Promise<void> {
+    const job = await MetadataExtractionJob.findOneAndUpdate(
+      {
+        _id: jobId,
+        jobType: "object_metadata",
+        status: { $in: ["pending", "failed"] },
+      },
+      {
+        $set: {
+          status: "processing",
+          startedAt: new Date(),
+          progressPercent: 0,
+          errorMessage: undefined,
+          errorCode: undefined,
+          failedAt: undefined,
+        },
+      },
+      { new: true },
+    );
+
+    if (!job) {
+      return;
+    }
+
+    const latestVersion =
+      (await SalesforceMetadataSnapshot.findOne({
+        workspaceId: job.workspaceId,
+        salesforceConnectionId: job.salesforceConnectionId,
+      })
+        .sort({ version: -1 })
+        .select("version"))?.version ?? 0;
+
+    const snapshot = await SalesforceMetadataSnapshot.create({
+      workspaceId: job.workspaceId,
+      salesforceConnectionId: job.salesforceConnectionId,
+      extractionJobId: job._id,
+      version: latestVersion + 1,
+      snapshotKind: "object_metadata",
+      status: "processing",
+      salesforceApiVersion: deps.env.SALESFORCE_API_VERSION,
+      startedAt: job.startedAt ?? new Date(),
+    });
+
+    const objectFailures: string[] = [];
+    let objectCount = 0;
+    let fieldCount = 0;
+    let relationshipCount = 0;
+
+    try {
+      const globalDescribe = await withTokenRefresh(jobId, (client) =>
+        client.globalDescribe(),
+      );
+
+      const objects = globalDescribe.sobjects.filter(
+        (entry) => entry.queryable || entry.name.endsWith("__c") || !entry.custom,
+      );
+
+      const totalObjects = Math.max(objects.length, 1);
+      let processedObjects = 0;
+
+      await mapPool(
+        objects,
+        deps.env.SALESFORCE_METADATA_CONCURRENCY,
+        async (summary) => {
+          const failureKey = summary.name;
+          try {
+            const describe = await withTokenRefresh(jobId, (client) =>
+              client.describeObject(summary.name),
+            );
+            const parsed = parseObjectDescribe(describe);
+            const parsedSummary = parseGlobalObjectSummary(summary);
+            const mergedObject = {
+              ...parsedSummary,
+              ...parsed.object,
+              pluralLabel: parsed.object.pluralLabel ?? parsedSummary.pluralLabel,
+            };
+
+            await SalesforceObjectMetadata.create({
+              workspaceId: job.workspaceId,
+              salesforceConnectionId: job.salesforceConnectionId,
+              extractionJobId: job._id,
+              snapshotId: snapshot._id,
+              ...mergedObject,
+            });
+
+            if (parsed.fields.length > 0) {
+              const fieldDocs = parsed.fields.map((field) => ({
+                workspaceId: job.workspaceId,
+                salesforceConnectionId: job.salesforceConnectionId,
+                extractionJobId: job._id,
+                snapshotId: snapshot._id,
+                ...field,
+              }));
+
+              for (let offset = 0; offset < fieldDocs.length; offset += OBJECT_INSERT_BATCH) {
+                await SalesforceFieldMetadata.insertMany(
+                  fieldDocs.slice(offset, offset + OBJECT_INSERT_BATCH),
+                  { ordered: false },
+                );
+              }
+              fieldCount += parsed.fields.length;
+            }
+
+            if (parsed.relationships.length > 0) {
+              const relationshipDocs = parsed.relationships.map((relationship) => ({
+                workspaceId: job.workspaceId,
+                salesforceConnectionId: job.salesforceConnectionId,
+                extractionJobId: job._id,
+                snapshotId: snapshot._id,
+                ...relationship,
+              }));
+              await SalesforceRelationshipMetadata.insertMany(relationshipDocs, {
+                ordered: false,
+              });
+              relationshipCount += parsed.relationships.length;
+            }
+
+            objectCount += 1;
+          } catch {
+            objectFailures.push(failureKey);
+          } finally {
+            processedObjects += 1;
+            const progressPercent = Math.min(
+              99,
+              Math.round((processedObjects / totalObjects) * 100),
+            );
+            await MetadataExtractionJob.updateOne(
+              { _id: job._id },
+              {
+                $set: {
+                  progressPercent,
+                  objectCount,
+                  fieldCount,
+                  relationshipCount,
+                },
+              },
+            );
+          }
+        },
+      );
+
+      const partialFailure = objectFailures.length > 0;
+      const completedAt = new Date();
+      const finalStatus = partialFailure ? "failed_partial" : "completed";
+      const jobStatus = partialFailure ? "completed" : "completed";
+
+      snapshot.status = finalStatus;
+      snapshot.objectCount = objectCount;
+      snapshot.fieldCount = fieldCount;
+      snapshot.relationshipCount = relationshipCount;
+      snapshot.completedAt = completedAt;
+      if (partialFailure) {
+        snapshot.errorSummary = `Failed objects: ${objectFailures.slice(0, 20).join(", ")}`;
+      }
+      await snapshot.save();
+
+      await MetadataExtractionJob.updateOne(
+        { _id: job._id },
+        {
+          $set: {
+            status: jobStatus,
+            snapshotId: snapshot._id,
+            completedAt,
+            progressPercent: 100,
+            objectCount,
+            fieldCount,
+            relationshipCount,
+            partialFailure,
+            errorMessage: partialFailure
+              ? `Partial extraction completed with ${objectFailures.length} object failures`
+              : undefined,
+          },
+        },
+      );
+
+      if (objectCount === 0) {
+        snapshot.status = "failed";
+        snapshot.errorSummary = "No Salesforce objects were extracted";
+        await snapshot.save();
+        await MetadataExtractionJob.updateOne(
+          { _id: job._id },
+          {
+            $set: {
+              status: "failed",
+              failedAt: new Date(),
+              errorMessage: "No Salesforce objects were extracted",
+              partialFailure: true,
+            },
+          },
+        );
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Metadata extraction failed";
+
+      snapshot.status = "failed";
+      snapshot.errorSummary = message;
+      snapshot.completedAt = new Date();
+      await snapshot.save();
+
+      await MetadataExtractionJob.updateOne(
+        { _id: job._id },
+        {
+          $set: {
+            status: "failed",
+            failedAt: new Date(),
+            errorMessage: message,
+            errorCode:
+              error instanceof AppError
+                ? String(error.statusCode)
+                : "EXTRACTION_FAILED",
+          },
+        },
+      );
+    }
+  }
+
+  return { run };
+}

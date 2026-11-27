@@ -1,0 +1,153 @@
+import { z } from "zod";
+
+const envSchema = z.object({
+  NODE_ENV: z
+    .enum(["development", "test", "production"])
+    .default("development"),
+  PORT: z.coerce.number().int().min(1).max(65535).default(5000),
+  MONGODB_URI: z
+    .string()
+    .min(1, "MONGODB_URI is required")
+    .refine(
+      (value) =>
+        value.startsWith("mongodb://") || value.startsWith("mongodb+srv://"),
+      { message: "MONGODB_URI must be a valid MongoDB connection string" },
+    ),
+  FRONTEND_URL: z
+    .string()
+    .url({ message: "FRONTEND_URL must be a valid URL" }),
+  LOG_LEVEL: z
+    .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+    .default("info"),
+  SESSION_COOKIE_NAME: z.string().min(1).default("highrev_session"),
+  SESSION_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(60 * 60 * 24 * 7),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
+  RATE_LIMIT_REGISTER_MAX: z.coerce.number().int().positive().default(5),
+  RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().positive().default(10),
+  MONGODB_MAX_POOL_SIZE: z.coerce.number().int().positive().default(20),
+  MONGODB_MIN_POOL_SIZE: z.coerce.number().int().min(0).default(0),
+  MONGODB_SERVER_SELECTION_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(10_000),
+  MONGODB_SOCKET_TIMEOUT_MS: z.coerce.number().int().positive().default(45_000),
+  DATABASE_AUTO_INDEX: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  SALESFORCE_CLIENT_ID: z.string().min(1),
+  SALESFORCE_CLIENT_SECRET: z.string().min(1),
+  SALESFORCE_OAUTH_CALLBACK_URL: z.string().url(),
+  SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL: z
+    .string()
+    .url()
+    .optional(),
+  SALESFORCE_OAUTH_SCOPES: z
+    .string()
+    .min(1)
+    .default("api refresh_token openid"),
+  SALESFORCE_API_VERSION: z
+    .string()
+    .regex(/^\d+\.\d+$/, "SALESFORCE_API_VERSION must look like 59.0")
+    .default("59.0"),
+  SALESFORCE_OAUTH_STATE_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(600),
+  SALESFORCE_ACCESS_TOKEN_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(3600),
+  SALESFORCE_TOKEN_ENCRYPTION_KEY: z
+    .string()
+    .min(1)
+    .refine((value) => Buffer.from(value, "base64").length === 32, {
+      message: "SALESFORCE_TOKEN_ENCRYPTION_KEY must be 32 bytes base64-encoded",
+    }),
+  RATE_LIMIT_SALESFORCE_CONNECT_MAX: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(20),
+  SALESFORCE_METADATA_CONCURRENCY: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(5),
+  SALESFORCE_METADATA_MAX_RETRIES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(4),
+  RATE_LIMIT_SALESFORCE_METADATA_EXTRACT_MAX: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(10),
+  SALESFORCE_APEX_MAX_SOURCE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(1_048_576),
+  SALESFORCE_FLOW_MAX_METADATA_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(1_048_576),
+  GOOGLE_CLIENT_ID: z
+    .string()
+    .min(1)
+    .transform((value) => value.trim()),
+  GOOGLE_CLIENT_SECRET: z
+    .string()
+    .min(1)
+    .transform((value) => value.trim()),
+  GOOGLE_OAUTH_CALLBACK_URL: z.string().url().optional(),
+  GOOGLE_OAUTH_STATE_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(600),
+}).transform((value) => ({
+  ...value,
+  SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL:
+    value.SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL ?? `${value.FRONTEND_URL}/integrations/salesforce`,
+  GOOGLE_OAUTH_CALLBACK_URL:
+    value.GOOGLE_OAUTH_CALLBACK_URL ??
+    `http://localhost:${value.PORT}/api/auth/google/callback`,
+}));
+
+export type Env = z.infer<typeof envSchema>;
+
+export function parseEnv(
+  input: Record<string, string | undefined> = process.env,
+): Env {
+  const result = envSchema.safeParse(input);
+  if (!result.success) {
+    const formatted = result.error.issues
+      .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+      .join("\n");
+    throw new Error(`Invalid environment configuration:\n${formatted}`);
+  }
+  return result.data;
+}
+
+let cachedEnv: Env | undefined;
+
+export function getEnv(): Env {
+  if (!cachedEnv) {
+    cachedEnv = parseEnv();
+  }
+  return cachedEnv;
+}
+
+export function resetEnvCache(): void {
+  cachedEnv = undefined;
+}

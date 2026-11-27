@@ -1,0 +1,434 @@
+import { randomBytes } from "node:crypto";
+import type { Logger } from "pino";
+import type { Env } from "../../config/env.js";
+import { buildAuditRecord } from "../../database/audit/build-audit-record.js";
+import { assertActiveWorkspaceMembership } from "../../database/tenant/tenant-access.js";
+import { AppError } from "../../middleware/error-handler.js";
+import { decryptField, encryptField } from "../../utils/field-encryption.js";
+import {
+  SalesforceConnection,
+  type SalesforceConnectionDocument,
+} from "./salesforce-connection.model.js";
+import {
+  SalesforceOAuthState,
+  type SalesforceEnvironment,
+} from "./salesforce-oauth-state.model.js";
+import type { SalesforceOAuthClient } from "./salesforce-oauth.client.js";
+import { toPublicSalesforceConnection } from "./salesforce.mapper.js";
+import type { PublicSalesforceConnection } from "./salesforce.types.js";
+
+export type SalesforceServiceDeps = {
+  env: Env;
+  oauthClient: SalesforceOAuthClient;
+  logger?: Logger;
+};
+
+export function createSalesforceService(deps: SalesforceServiceDeps) {
+  const { env, oauthClient, logger } = deps;
+
+  function encryptToken(value: string): string {
+    return encryptField(value, env.SALESFORCE_TOKEN_ENCRYPTION_KEY);
+  }
+
+  function decryptToken(value: string): string {
+    return decryptField(value, env.SALESFORCE_TOKEN_ENCRYPTION_KEY);
+  }
+
+  function resolveTokenExpiry(issuedAt?: string): Date | undefined {
+    if (!issuedAt) {
+      return undefined;
+    }
+    const issuedMs = Number(issuedAt);
+    if (Number.isNaN(issuedMs)) {
+      return undefined;
+    }
+    // Salesforce session timeout is org-specific; use configured estimate for refresh scheduling.
+    return new Date(
+      issuedMs + env.SALESFORCE_ACCESS_TOKEN_TTL_SECONDS * 1000,
+    );
+  }
+
+  function audit(
+    action: string,
+    actorId: string,
+    workspaceId: string,
+    resourceId: string,
+    metadata?: Record<string, unknown>,
+  ): void {
+    const record = buildAuditRecord({
+      actorId,
+      workspaceId,
+      action,
+      resourceType: "salesforce_connection",
+      resourceId,
+      metadata,
+    });
+    logger?.info({ audit: record }, "Salesforce audit event");
+  }
+
+  async function beginConnect(
+    userId: string,
+    workspaceId: string,
+    environment: SalesforceEnvironment,
+  ): Promise<{ authorizationUrl: string; state: string }> {
+    await assertActiveWorkspaceMembership(userId, workspaceId);
+
+    const state = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(
+      Date.now() + env.SALESFORCE_OAUTH_STATE_TTL_SECONDS * 1000,
+    );
+
+    await SalesforceOAuthState.create({
+      state,
+      workspaceId,
+      userId,
+      environment,
+      expiresAt,
+    });
+
+    audit("salesforce.connect.initiated", userId, workspaceId, workspaceId, {
+      environment,
+    });
+
+    return {
+      state,
+      authorizationUrl: oauthClient.buildAuthorizationUrl({ environment, state }),
+    };
+  }
+
+  async function completeOAuthCallback(input: {
+    code?: string;
+    state?: string;
+    error?: string;
+    errorDescription?: string;
+  }): Promise<{ connection: PublicSalesforceConnection; redirectUrl: string }> {
+    if (input.error) {
+      throw new AppError(
+        input.errorDescription ?? "Salesforce authorization was denied",
+        400,
+      );
+    }
+
+    if (!input.code || !input.state) {
+      throw new AppError("Invalid Salesforce OAuth callback parameters", 400);
+    }
+
+    const oauthState = await SalesforceOAuthState.findOne({
+      state: input.state,
+      consumedAt: { $exists: false },
+    });
+
+    if (!oauthState || oauthState.expiresAt.getTime() < Date.now()) {
+      throw new AppError("Invalid or expired OAuth state", 400);
+    }
+
+    const tokenResponse = await oauthClient.exchangeAuthorizationCode({
+      environment: oauthState.environment,
+      code: input.code,
+    });
+
+    const identity = await oauthClient.fetchIdentity(
+      tokenResponse.id,
+      tokenResponse.access_token,
+    );
+
+    const organizationName = await oauthClient.fetchOrganizationName(
+      tokenResponse.instance_url,
+      tokenResponse.access_token,
+      env.SALESFORCE_API_VERSION,
+    );
+
+    const tokenExpiresAt = resolveTokenExpiry(tokenResponse.issued_at);
+    const now = new Date();
+
+    const connection = await SalesforceConnection.findOneAndUpdate(
+      {
+        workspaceId: oauthState.workspaceId,
+        salesforceOrgId: identity.organization_id,
+      },
+      {
+        $set: {
+          workspaceId: oauthState.workspaceId,
+          connectedBy: oauthState.userId,
+          salesforceOrgId: identity.organization_id,
+          salesforceUserId: identity.user_id,
+          organizationName,
+          username: identity.username,
+          email: identity.email,
+          instanceUrl: tokenResponse.instance_url,
+          accessTokenEncrypted: encryptToken(tokenResponse.access_token),
+          refreshTokenEncrypted: tokenResponse.refresh_token
+            ? encryptToken(tokenResponse.refresh_token)
+            : undefined,
+          tokenExpiresAt,
+          connectionStatus: "active",
+          environment: oauthState.environment,
+          lastConnectedAt: now,
+          lastValidatedAt: now,
+        },
+        $unset: { statusMessage: "", disconnectedAt: "" },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+
+    if (!connection) {
+      throw new AppError("Failed to persist Salesforce connection", 500);
+    }
+
+    oauthState.consumedAt = now;
+    await oauthState.save();
+
+    const userId = oauthState.userId.toString();
+    const workspaceId = oauthState.workspaceId.toString();
+
+    audit("salesforce.connect.completed", userId, workspaceId, connection._id.toString(), {
+      salesforceOrgId: identity.organization_id,
+      environment: oauthState.environment,
+    });
+
+    const redirectUrl = new URL(env.SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL);
+    redirectUrl.searchParams.set("status", "success");
+    redirectUrl.searchParams.set("connectionId", connection._id.toString());
+    redirectUrl.searchParams.set("workspaceId", workspaceId);
+
+    return {
+      connection: toPublicSalesforceConnection(connection),
+      redirectUrl: redirectUrl.toString(),
+    };
+  }
+
+  async function getConnectionWithSecrets(
+    workspaceId: string,
+    userId: string,
+    connectionId: string,
+  ): Promise<SalesforceConnectionDocument> {
+    await assertActiveWorkspaceMembership(userId, workspaceId);
+
+    const connection = await SalesforceConnection.findOne({
+      _id: connectionId,
+      workspaceId,
+      connectionStatus: { $ne: "revoked" },
+    }).select("+accessTokenEncrypted +refreshTokenEncrypted");
+
+    if (!connection) {
+      throw new AppError("Salesforce connection not found", 404);
+    }
+
+    return connection;
+  }
+
+  async function listConnections(
+    userId: string,
+    workspaceId: string,
+  ): Promise<PublicSalesforceConnection[]> {
+    await assertActiveWorkspaceMembership(userId, workspaceId);
+
+    const connections = await SalesforceConnection.find({
+      workspaceId,
+      connectionStatus: { $ne: "revoked" },
+    }).sort({ createdAt: -1 });
+
+    return connections.map(toPublicSalesforceConnection);
+  }
+
+  async function getConnection(
+    userId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<PublicSalesforceConnection> {
+    const connection = await getConnectionWithSecrets(
+      workspaceId,
+      userId,
+      connectionId,
+    );
+    return toPublicSalesforceConnection(connection);
+  }
+
+  async function refreshConnection(
+    userId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<PublicSalesforceConnection> {
+    const connection = await getConnectionWithSecrets(
+      workspaceId,
+      userId,
+      connectionId,
+    );
+
+    if (!connection.refreshTokenEncrypted) {
+      throw new AppError("Refresh token is not available for this connection", 400);
+    }
+
+    const refreshToken = decryptToken(connection.refreshTokenEncrypted);
+
+    try {
+      const tokenResponse = await oauthClient.refreshAccessToken({
+        environment: connection.environment,
+        refreshToken,
+      });
+
+      connection.accessTokenEncrypted = encryptToken(tokenResponse.access_token);
+      if (tokenResponse.refresh_token) {
+        connection.refreshTokenEncrypted = encryptToken(tokenResponse.refresh_token);
+      }
+      connection.tokenExpiresAt = resolveTokenExpiry(tokenResponse.issued_at);
+      connection.connectionStatus = "active";
+      connection.lastConnectedAt = new Date();
+      connection.statusMessage = undefined;
+      await connection.save();
+
+      audit("salesforce.token.refreshed", userId, workspaceId, connectionId);
+
+      return toPublicSalesforceConnection(connection);
+    } catch (error) {
+      connection.connectionStatus = "expired";
+      connection.statusMessage =
+        error instanceof AppError ? error.message : "Token refresh failed";
+      await connection.save();
+      throw error;
+    }
+  }
+
+  async function validateConnection(
+    userId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<PublicSalesforceConnection> {
+    const connection = await getConnectionWithSecrets(
+      workspaceId,
+      userId,
+      connectionId,
+    );
+
+    const accessToken = decryptToken(connection.accessTokenEncrypted);
+
+    try {
+      await oauthClient.validateConnection(
+        connection.instanceUrl,
+        accessToken,
+        env.SALESFORCE_API_VERSION,
+      );
+      connection.connectionStatus = "active";
+      connection.lastValidatedAt = new Date();
+      connection.statusMessage = undefined;
+      await connection.save();
+
+      audit("salesforce.connection.validated", userId, workspaceId, connectionId);
+
+      return toPublicSalesforceConnection(connection);
+    } catch (error) {
+      connection.connectionStatus = "error";
+      connection.statusMessage =
+        error instanceof AppError ? error.message : "Validation failed";
+      connection.lastValidatedAt = new Date();
+      await connection.save();
+      throw error;
+    }
+  }
+
+  async function refreshConnectionInternal(
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<void> {
+    const connection = await SalesforceConnection.findOne({
+      _id: connectionId,
+      workspaceId,
+      connectionStatus: { $ne: "revoked" },
+    }).select("+accessTokenEncrypted +refreshTokenEncrypted");
+
+    if (!connection || !connection.refreshTokenEncrypted) {
+      throw new AppError("Salesforce refresh token is unavailable", 400);
+    }
+
+    const refreshToken = decryptToken(connection.refreshTokenEncrypted);
+    const tokenResponse = await oauthClient.refreshAccessToken({
+      environment: connection.environment,
+      refreshToken,
+    });
+
+    connection.accessTokenEncrypted = encryptToken(tokenResponse.access_token);
+    if (tokenResponse.refresh_token) {
+      connection.refreshTokenEncrypted = encryptToken(tokenResponse.refresh_token);
+    }
+    connection.tokenExpiresAt = resolveTokenExpiry(tokenResponse.issued_at);
+    connection.connectionStatus = "active";
+    connection.lastConnectedAt = new Date();
+    connection.statusMessage = undefined;
+    await connection.save();
+  }
+
+  async function ensureConnectionAccessToken(
+    workspaceId: string,
+    userId: string,
+    connectionId: string,
+  ): Promise<{ accessToken: string; instanceUrl: string }> {
+    const connection = await getConnectionWithSecrets(
+      workspaceId,
+      userId,
+      connectionId,
+    );
+
+    const isExpired =
+      connection.connectionStatus === "expired" ||
+      (connection.tokenExpiresAt !== undefined &&
+        connection.tokenExpiresAt.getTime() <= Date.now());
+
+    if (isExpired) {
+      await refreshConnection(userId, workspaceId, connectionId);
+      const refreshed = await getConnectionWithSecrets(
+        workspaceId,
+        userId,
+        connectionId,
+      );
+      return {
+        accessToken: decryptToken(refreshed.accessTokenEncrypted),
+        instanceUrl: refreshed.instanceUrl,
+      };
+    }
+
+    return {
+      accessToken: decryptToken(connection.accessTokenEncrypted),
+      instanceUrl: connection.instanceUrl,
+    };
+  }
+
+  async function disconnectConnection(
+    userId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<void> {
+    await assertActiveWorkspaceMembership(userId, workspaceId);
+
+    const connection = await SalesforceConnection.findOne({
+      _id: connectionId,
+      workspaceId,
+    });
+
+    if (!connection || connection.connectionStatus === "revoked") {
+      throw new AppError("Salesforce connection not found", 404);
+    }
+
+    connection.connectionStatus = "revoked";
+    connection.disconnectedAt = new Date();
+    connection.statusMessage = "Disconnected by user";
+    connection.accessTokenEncrypted = encryptToken("revoked");
+    connection.refreshTokenEncrypted = undefined;
+    await connection.save();
+
+    audit("salesforce.connection.disconnected", userId, workspaceId, connectionId);
+  }
+
+  return {
+    beginConnect,
+    completeOAuthCallback,
+    listConnections,
+    getConnection,
+    refreshConnection,
+    validateConnection,
+    disconnectConnection,
+    ensureConnectionAccessToken,
+    refreshConnectionInternal,
+    decryptToken,
+    encryptToken,
+  };
+}
