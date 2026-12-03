@@ -125,7 +125,10 @@ export async function getCurrentUserProfile(
     .exec();
 
   const workspaces: WorkspaceMembershipSummary[] = memberships
-    .filter((membership) => membership.workspaceId)
+    .filter(
+      (membership) =>
+        membership.workspaceId && membership.workspaceId.status === "active",
+    )
     .map((membership) => ({
       workspaceId: membership.workspaceId._id.toString(),
       workspaceName: membership.workspaceId.name,

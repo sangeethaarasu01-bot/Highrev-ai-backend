@@ -2,6 +2,7 @@ import { Session } from "../../modules/auth/session.model.js";
 import { WorkspaceMembership } from "../../modules/memberships/membership.model.js";
 import { User } from "../../modules/users/user.model.js";
 import { Workspace } from "../../modules/workspaces/workspace.model.js";
+import { WorkspaceInvitation } from "../../modules/workspaces/workspace-invitation.model.js";
 import { MigrationRecord } from "../migrations/migration-record.model.js";
 import { SalesforceConnection } from "../../modules/salesforce/salesforce-connection.model.js";
 import { SalesforceOAuthState } from "../../modules/salesforce/salesforce-oauth-state.model.js";
@@ -30,6 +31,7 @@ export function getRegisteredModels() {
     User,
     Session,
     Workspace,
+    WorkspaceInvitation,
     WorkspaceMembership,
     MigrationRecord,
     SalesforceConnection,

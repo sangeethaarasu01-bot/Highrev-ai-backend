@@ -306,6 +306,207 @@ describe("Salesforce organization connection", () => {
     expect(response.headers.location).toContain("User+denied+access");
   });
 
+  it("uses production login host for production connections", async () => {
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "production-host");
+    const workspaceId = await createWorkspace(agent, "Production Host");
+
+    const response = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId, environment: "production" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.authorizationUrl).toContain("login.salesforce.com");
+  });
+
+  it("rejects expired OAuth state on callback", async () => {
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "expired-state");
+    const workspaceId = await createWorkspace(agent, "Expired State");
+
+    const initiate = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId });
+
+    const stateValue = initiate.body.data.state as string;
+    await SalesforceOAuthState.updateOne(
+      { state: stateValue },
+      { expiresAt: new Date(Date.now() - 60_000) },
+    );
+
+    const response = await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: stateValue,
+    });
+
+    expect(response.status).toBe(400);
+  });
+
+  it("rejects invalid authorization codes", async () => {
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "bad-code");
+    const workspaceId = await createWorkspace(agent, "Bad Code");
+
+    const initiate = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId });
+
+    const response = await request(app).get("/api/salesforce/callback").query({
+      code: "invalid-code",
+      state: initiate.body.data.state,
+    });
+
+    expect(response.status).toBe(400);
+  });
+
+  it("fails callback when Salesforce identity cannot be retrieved", async () => {
+    const app = createSalesforceApp({ failIdentity: true });
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "identity-fail");
+    const workspaceId = await createWorkspace(agent, "Identity Fail");
+
+    const initiate = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId });
+
+    const response = await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: initiate.body.data.state,
+    });
+
+    expect(response.status).toBe(500);
+    const stored = await SalesforceConnection.find({ workspaceId });
+    expect(stored).toHaveLength(0);
+  });
+
+  it("reconnects an existing Salesforce org without creating duplicates", async () => {
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "reconnect");
+    const workspaceId = await createWorkspace(agent, "Reconnect");
+
+    const first = await agent.get("/api/salesforce/connect").query({ workspaceId });
+    await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: first.body.data.state,
+    });
+
+    const initial = await SalesforceConnection.find({ workspaceId });
+    expect(initial).toHaveLength(1);
+    const firstConnectionId = initial[0]!._id.toString();
+
+    const second = await agent.get("/api/salesforce/connect").query({ workspaceId });
+    await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: second.body.data.state,
+    });
+
+    const afterReconnect = await SalesforceConnection.find({ workspaceId });
+    expect(afterReconnect).toHaveLength(1);
+    expect(afterReconnect[0]!._id.toString()).toBe(firstConnectionId);
+    expect(afterReconnect[0]!.connectionStatus).toBe("active");
+  });
+
+  it("marks connection expired when refresh token is invalid", async () => {
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "refresh-fail");
+    const workspaceId = await createWorkspace(agent, "Refresh Fail");
+    const key = process.env.SALESFORCE_TOKEN_ENCRYPTION_KEY!;
+
+    const initiate = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId });
+
+    await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: initiate.body.data.state,
+    });
+
+    const connection = await SalesforceConnection.findOne({ workspaceId }).select(
+      "+refreshTokenEncrypted",
+    );
+    connection!.refreshTokenEncrypted = encryptField("bad-refresh-token", key);
+    await connection!.save();
+
+    const refreshResponse = await withOrigin(
+      agent.post(`/api/salesforce/connections/${connection?._id}/refresh`),
+    ).query({ workspaceId });
+
+    expect(refreshResponse.status).toBe(400);
+    const updated = await SalesforceConnection.findById(connection?._id);
+    expect(updated?.connectionStatus).toBe("expired");
+    expect(JSON.stringify(refreshResponse.body)).not.toContain("mock-refreshed-access-token");
+  });
+
+  it("prevents cross-workspace connection listing", async () => {
+    const app = createSalesforceApp();
+    const owner = request.agent(app);
+    const outsider = request.agent(app);
+    await registerAndLogin(owner, "list-owner");
+    await registerAndLogin(outsider, "list-outsider");
+    const workspaceId = await createWorkspace(owner, "List Workspace");
+
+    const initiate = await owner
+      .get("/api/salesforce/connect")
+      .query({ workspaceId });
+    await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: initiate.body.data.state,
+    });
+
+    const response = await outsider
+      .get("/api/salesforce/connections")
+      .query({ workspaceId });
+
+    expect(response.status).toBe(403);
+  });
+
+  it("allows members to refresh but only admins to disconnect", async () => {
+    const app = createSalesforceApp();
+    const owner = request.agent(app);
+    const member = request.agent(app);
+    await registerAndLogin(owner, "role-owner");
+    await registerAndLogin(member, "role-member");
+    const workspaceId = await createWorkspace(owner, "Role Workspace");
+
+    const { WorkspaceMembership } = await import(
+      "../src/modules/memberships/membership.model.js"
+    );
+    const { User } = await import("../src/modules/users/user.model.js");
+    const memberUser = await User.findOne({ email: "sf-user-role-member@highrev.test" });
+    await WorkspaceMembership.create({
+      workspaceId,
+      userId: memberUser!._id,
+      role: "member",
+      status: "active",
+      joinedAt: new Date(),
+    });
+
+    const initiate = await owner
+      .get("/api/salesforce/connect")
+      .query({ workspaceId });
+    await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: initiate.body.data.state,
+    });
+
+    const connection = await SalesforceConnection.findOne({ workspaceId });
+
+    const refresh = await withOrigin(
+      member.post(`/api/salesforce/connections/${connection?._id}/refresh`),
+    ).query({ workspaceId });
+    expect(refresh.status).toBe(200);
+
+    const disconnect = await withOrigin(
+      member.delete(`/api/salesforce/connections/${connection?._id}`),
+    ).query({ workspaceId });
+    expect(disconnect.status).toBe(403);
+  });
+
   it("lists connections without token fields", async () => {
     const app = createSalesforceApp();
     const agent = request.agent(app);

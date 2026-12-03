@@ -118,7 +118,8 @@ const envSchema = z.object({
 }).transform((value) => ({
   ...value,
   SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL:
-    value.SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL ?? `${value.FRONTEND_URL}/integrations/salesforce`,
+    value.SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL ??
+      `${value.FRONTEND_URL}/settings/connect`,
   GOOGLE_OAUTH_CALLBACK_URL:
     value.GOOGLE_OAUTH_CALLBACK_URL ??
     `http://localhost:${value.PORT}/api/auth/google/callback`,

@@ -1,20 +1,38 @@
 import type { ClientSession } from "mongoose";
 import { AppError } from "../../middleware/error-handler.js";
 import { runInTransaction } from "../../database/transactions.js";
-import { assertActiveWorkspaceMembership } from "../../database/tenant/tenant-access.js";
+import {
+  assertActiveWorkspaceMembership,
+  assertWorkspaceRole,
+} from "../../database/tenant/tenant-access.js";
 import { buildSlugCandidate, slugifyName } from "../../utils/slug.js";
-import { WorkspaceMembership } from "../memberships/membership.model.js";
+import { User } from "../users/user.model.js";
+import {
+  WorkspaceMembership,
+  type MembershipStatus,
+  type WorkspaceRole,
+} from "../memberships/membership.model.js";
 import { Workspace, type WorkspaceDocument } from "./workspace.model.js";
-import type { CreateWorkspaceInput } from "./workspace.validation.js";
+import type { CreateWorkspaceInput, UpdateWorkspaceInput } from "./workspace.validation.js";
 
 export type PublicWorkspace = {
   id: string;
   name: string;
   slug: string;
+  description: string;
   ownerId: string;
   status: string;
   createdAt: string;
   updatedAt: string;
+};
+
+export type PublicWorkspaceMember = {
+  userId: string;
+  fullName: string;
+  email: string;
+  role: WorkspaceRole;
+  membershipStatus: MembershipStatus;
+  joinedAt: string;
 };
 
 function toPublicWorkspace(workspace: WorkspaceDocument): PublicWorkspace {
@@ -22,6 +40,7 @@ function toPublicWorkspace(workspace: WorkspaceDocument): PublicWorkspace {
     id: workspace._id.toString(),
     name: workspace.name,
     slug: workspace.slug,
+    description: workspace.description ?? "",
     ownerId: workspace.ownerId.toString(),
     status: workspace.status,
     createdAt: workspace.createdAt.toISOString(),
@@ -60,6 +79,7 @@ export async function createWorkspaceForUser(
           {
             name: input.name.trim(),
             slug,
+            description: input.description?.trim() ?? "",
             ownerId: userId,
             status: "active",
           },
@@ -136,4 +156,92 @@ export async function getWorkspaceForMember(
   }
 
   return toPublicWorkspace(workspace);
+}
+
+export async function updateWorkspaceForMember(
+  userId: string,
+  workspaceId: string,
+  input: UpdateWorkspaceInput,
+): Promise<PublicWorkspace> {
+  await assertWorkspaceRole(userId, workspaceId, ["owner", "admin"]);
+
+  const workspace = await Workspace.findOne({
+    _id: workspaceId,
+    status: "active",
+  });
+
+  if (!workspace) {
+    throw new AppError("Workspace not found", 404);
+  }
+
+  if (input.name !== undefined) {
+    workspace.name = input.name.trim();
+  }
+  if (input.description !== undefined) {
+    workspace.description = input.description.trim();
+  }
+
+  await workspace.save();
+  return toPublicWorkspace(workspace);
+}
+
+export async function suspendWorkspaceForOwner(
+  userId: string,
+  workspaceId: string,
+): Promise<void> {
+  await assertWorkspaceRole(userId, workspaceId, ["owner"]);
+
+  const workspace = await Workspace.findOne({
+    _id: workspaceId,
+    status: "active",
+  });
+
+  if (!workspace) {
+    throw new AppError("Workspace not found", 404);
+  }
+
+  workspace.status = "suspended";
+  await workspace.save();
+
+  await WorkspaceMembership.updateMany(
+    { workspaceId, status: "active" },
+    { status: "inactive" },
+  );
+}
+
+export async function listWorkspaceMembersForUser(
+  userId: string,
+  workspaceId: string,
+): Promise<PublicWorkspaceMember[]> {
+  await assertActiveWorkspaceMembership(userId, workspaceId);
+
+  const memberships = await WorkspaceMembership.find({
+    workspaceId,
+    status: "active",
+  })
+    .sort({ joinedAt: 1 })
+    .lean();
+
+  const userIds = memberships.map((membership) => membership.userId);
+  const users = await User.find({ _id: { $in: userIds } }).lean();
+  const usersById = new Map(users.map((user) => [user._id.toString(), user]));
+
+  const members: PublicWorkspaceMember[] = [];
+
+  for (const membership of memberships) {
+    const memberUser = usersById.get(membership.userId.toString());
+    if (!memberUser) {
+      continue;
+    }
+    members.push({
+      userId: memberUser._id.toString(),
+      fullName: memberUser.fullName,
+      email: memberUser.email,
+      role: membership.role,
+      membershipStatus: membership.status,
+      joinedAt: membership.joinedAt.toISOString(),
+    });
+  }
+
+  return members;
 }

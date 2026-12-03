@@ -226,7 +226,9 @@ export function createSalesforceService(deps: SalesforceServiceDeps) {
     const connections = await SalesforceConnection.find({
       workspaceId,
       connectionStatus: { $ne: "revoked" },
-    }).sort({ createdAt: -1 });
+    })
+      .populate("connectedBy", "fullName")
+      .sort({ createdAt: -1 });
 
     return connections.map(toPublicSalesforceConnection);
   }

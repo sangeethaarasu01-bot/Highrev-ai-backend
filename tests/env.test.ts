@@ -26,6 +26,8 @@ describe("environment validation", () => {
       SALESFORCE_METADATA_CONCURRENCY: "5",
       SALESFORCE_METADATA_MAX_RETRIES: "4",
       RATE_LIMIT_SALESFORCE_METADATA_EXTRACT_MAX: "10",
+      GOOGLE_CLIENT_ID: "test-google-client-id",
+      GOOGLE_CLIENT_SECRET: "test-google-client-secret",
     });
 
     expect(env.PORT).toBe(5000);

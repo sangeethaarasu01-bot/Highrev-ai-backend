@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { User } from "../src/modules/users/user.model.js";
+import { Workspace } from "../src/modules/workspaces/workspace.model.js";
 import { WorkspaceMembership } from "../src/modules/memberships/membership.model.js";
 import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js";
 import { createTestApp, withOrigin } from "./helpers.js";
@@ -114,5 +115,116 @@ describe("workspace API", () => {
 
     expect(first.body.data.workspace.slug).toBe("alpha-team");
     expect(second.body.data.workspace.slug).toBe("alpha-team-1");
+  });
+
+  it("updates workspace name and description for admins", async () => {
+    const app = createTestApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "editor");
+
+    const created = await withOrigin(agent.post("/api/workspaces")).send({
+      name: "Original",
+      description: "Before",
+    });
+    const workspaceId = created.body.data.workspace.id as string;
+
+    const response = await withOrigin(
+      agent.patch(`/api/workspaces/${workspaceId}`),
+    ).send({
+      name: "Updated Name",
+      description: "After",
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.workspace.name).toBe("Updated Name");
+    expect(response.body.data.workspace.description).toBe("After");
+  });
+
+  it("prevents members from updating workspace settings", async () => {
+    const app = createTestApp();
+    const ownerAgent = request.agent(app);
+    const memberAgent = request.agent(app);
+    await registerAndLogin(ownerAgent, "update-owner");
+    await registerAndLogin(memberAgent, "update-member");
+
+    const created = await withOrigin(ownerAgent.post("/api/workspaces")).send({
+      name: "Role Test",
+    });
+    const workspaceId = created.body.data.workspace.id as string;
+
+    const ownerUser = await User.findOne({ email: "user-update-owner@highrev.test" });
+    const memberUser = await User.findOne({ email: "user-update-member@highrev.test" });
+    await WorkspaceMembership.create({
+      workspaceId,
+      userId: memberUser?._id,
+      role: "member",
+      status: "active",
+      joinedAt: new Date(),
+    });
+
+    const response = await withOrigin(
+      memberAgent.patch(`/api/workspaces/${workspaceId}`),
+    ).send({ name: "Hijacked" });
+
+    expect(response.status).toBe(403);
+
+    const workspace = await Workspace.findById(workspaceId);
+    expect(workspace?.name).toBe("Role Test");
+    expect(ownerUser).toBeTruthy();
+  });
+
+  it("lists workspace members for members", async () => {
+    const app = createTestApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "members");
+
+    const created = await withOrigin(agent.post("/api/workspaces")).send({
+      name: "Members WS",
+    });
+    const workspaceId = created.body.data.workspace.id as string;
+
+    const response = await agent.get(`/api/workspaces/${workspaceId}/members`);
+    expect(response.status).toBe(200);
+    expect(response.body.data.members).toHaveLength(1);
+    expect(response.body.data.members[0].role).toBe("owner");
+  });
+
+  it("deletes workspace for owners and blocks access afterward", async () => {
+    const app = createTestApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "delete-owner");
+
+    const created = await withOrigin(agent.post("/api/workspaces")).send({
+      name: "Delete Me",
+    });
+    const workspaceId = created.body.data.workspace.id as string;
+
+    const deleted = await withOrigin(
+      agent.delete(`/api/workspaces/${workspaceId}`),
+    );
+    expect(deleted.status).toBe(200);
+
+    const followUp = await agent.get(`/api/workspaces/${workspaceId}`);
+    expect(followUp.status).toBe(403);
+
+    const me = await agent.get("/api/auth/me");
+    expect(me.body.data.workspaces).toHaveLength(0);
+  });
+
+  it("rejects unauthenticated workspace access", async () => {
+    const app = createTestApp();
+    const response = await request(app).get("/api/workspaces");
+    expect(response.status).toBe(401);
+  });
+
+  it("rejects invalid create payloads", async () => {
+    const app = createTestApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "invalid");
+
+    const response = await withOrigin(agent.post("/api/workspaces")).send({
+      name: " ",
+    });
+    expect(response.status).toBe(400);
   });
 });

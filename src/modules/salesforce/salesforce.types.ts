@@ -28,6 +28,7 @@ export type PublicSalesforceConnection = {
   id: string;
   workspaceId: string;
   connectedBy: string;
+  connectedByName?: string;
   salesforceOrgId: string;
   salesforceUserId: string;
   organizationName: string;
