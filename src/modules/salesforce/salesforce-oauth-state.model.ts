@@ -7,6 +7,10 @@ export type SalesforceOAuthStateDocument = HydratedDocument<{
   workspaceId: Types.ObjectId;
   userId: Types.ObjectId;
   environment: SalesforceEnvironment;
+  connectionName?: string;
+  instanceUrl?: string;
+  oauthHost: string;
+  codeVerifier: string;
   expiresAt: Date;
   consumedAt?: Date;
   createdAt: Date;
@@ -38,6 +42,16 @@ const salesforceOAuthStateSchema = new Schema(
       type: String,
       enum: ["production", "sandbox"],
       required: true,
+    },
+    connectionName: { type: String, trim: true, maxlength: 120 },
+    instanceUrl: { type: String, trim: true, maxlength: 512 },
+    oauthHost: { type: String, required: true, trim: true, maxlength: 512 },
+    codeVerifier: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 128,
+      select: false,
     },
     expiresAt: { type: Date, required: true },
     consumedAt: { type: Date },

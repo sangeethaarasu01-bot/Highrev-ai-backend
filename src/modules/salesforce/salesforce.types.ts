@@ -32,6 +32,7 @@ export type PublicSalesforceConnection = {
   salesforceOrgId: string;
   salesforceUserId: string;
   organizationName: string;
+  connectionLabel?: string;
   username: string;
   email?: string;
   instanceUrl: string;

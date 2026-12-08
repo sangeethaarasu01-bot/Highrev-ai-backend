@@ -52,6 +52,15 @@ describe("workspace invitations and roles", () => {
     expect(response.status).toBe(201);
     expect(response.body.data.token).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(response.body.data.invitation.email).toBe("new-user@highrev.test");
+    expect(response.body.data.emailSent).toBe(true);
+
+    const members = await agent.get(`/api/workspaces/${workspaceId}/members`);
+    expect(members.status).toBe(200);
+    const pending = members.body.data.members.find(
+      (row: { email: string; membershipStatus: string }) =>
+        row.email === "new-user@highrev.test",
+    );
+    expect(pending?.membershipStatus).toBe("pending");
   });
 
   it("prevents duplicate active invitations", async () => {

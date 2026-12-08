@@ -47,6 +47,7 @@ export function createSalesforceRouter(deps: SalesforceRouterDeps): Router {
     : memberAccess;
 
   router.get("/connect", ...connectGuards, controller.connect);
+  router.post("/connect", ...connectGuards, controller.connect);
   router.get("/callback", controller.callback);
   router.get("/connections", ...memberAccess, controller.listConnections);
   router.get("/connections/:id", ...memberAccess, controller.getConnection);

@@ -48,6 +48,33 @@ describe("Salesforce organization connection", () => {
     return createTestApp(() => "connected", { salesforceOAuthClient });
   }
 
+  it("rejects connect when Salesforce client credentials are still placeholders", async () => {
+    resetEnvCache();
+    const previousId = process.env.SALESFORCE_CLIENT_ID;
+    const previousSecret = process.env.SALESFORCE_CLIENT_SECRET;
+    process.env.SALESFORCE_CLIENT_ID = "your-connected-app-consumer-key";
+    process.env.SALESFORCE_CLIENT_SECRET = "your-connected-app-consumer-secret";
+
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "placeholder-creds");
+    const workspaceId = await createWorkspace(agent, "Placeholder Creds");
+
+    try {
+      const response = await agent
+        .get("/api/salesforce/connect")
+        .query({ workspaceId, environment: "sandbox" });
+
+      expect(response.status).toBe(503);
+      expect(response.body.success).toBe(false);
+      expect(response.body.message).toContain("Salesforce OAuth is not configured");
+    } finally {
+      process.env.SALESFORCE_CLIENT_ID = previousId;
+      process.env.SALESFORCE_CLIENT_SECRET = previousSecret;
+      resetEnvCache();
+    }
+  });
+
   it("generates a Salesforce authorization URL", async () => {
     const app = createSalesforceApp();
     const agent = request.agent(app);
@@ -62,19 +89,26 @@ describe("Salesforce organization connection", () => {
     expect(response.body.success).toBe(true);
     expect(response.body.data.authorizationUrl).toContain("test.salesforce.com");
     expect(response.body.data.authorizationUrl).toContain("client_id=");
+    expect(response.body.data.authorizationUrl).toContain("code_challenge=");
+    expect(response.body.data.authorizationUrl).toContain(
+      "code_challenge_method=S256",
+    );
     expect(response.body.data.state).toBeTruthy();
     expect(JSON.stringify(response.body)).not.toContain("mock-access-token");
   });
 
   it("rejects invalid OAuth callback state", async () => {
     const app = createSalesforceApp();
-    const response = await request(app).get("/api/salesforce/callback").query({
-      code: "valid-code",
-      state: "invalid-state",
-    });
+    const response = await request(app)
+      .get("/api/salesforce/callback")
+      .query({
+        code: "valid-code",
+        state: "invalid-state",
+      })
+      .redirects(0);
 
-    expect(response.status).toBe(400);
-    expect(response.body.success).toBe(false);
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain("status=error");
   });
 
   it("handles failed token exchange during callback", async () => {
@@ -87,12 +121,56 @@ describe("Salesforce organization connection", () => {
       .get("/api/salesforce/connect")
       .query({ workspaceId });
 
-    const response = await request(app).get("/api/salesforce/callback").query({
-      code: "good-code",
-      state: initiate.body.data.state,
+    const response = await request(app)
+      .get("/api/salesforce/callback")
+      .query({
+        code: "good-code",
+        state: initiate.body.data.state,
+      })
+      .redirects(0);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain("status=error");
+  });
+
+  it("generates authorization URL using custom instance URL from POST connect", async () => {
+    const app = createSalesforceApp();
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "post-connect");
+    const workspaceId = await createWorkspace(agent, "POST Connect");
+
+    const instanceUrl = "https://acme-dev.sandbox.my.salesforce.com";
+    const response = await withOrigin(agent.post("/api/salesforce/connect")).send({
+      workspaceId,
+      environment: "sandbox",
+      connectionName: "Acme Dev",
+      instanceUrl,
     });
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(200);
+    expect(response.body.data.authorizationUrl).toContain("test.salesforce.com");
+    expect(response.body.data.authorizationUrl).toContain("services/oauth2/authorize");
+
+    const orgfarmUrl =
+      "https://orgfarm-test-dev-ed.develop.my.salesforce.com";
+    const orgfarmResponse = await withOrigin(
+      agent.post("/api/salesforce/connect"),
+    ).send({
+      workspaceId,
+      environment: "production",
+      connectionName: "OrgFarm",
+      instanceUrl: orgfarmUrl,
+    });
+    expect(orgfarmResponse.status).toBe(200);
+    expect(orgfarmResponse.body.data.authorizationUrl).toContain(
+      "orgfarm-test-dev-ed.develop.my.salesforce.com",
+    );
+
+    const oauthState = await SalesforceOAuthState.findOne({
+      state: response.body.data.state,
+    }).lean();
+    expect(oauthState?.connectionName).toBe("Acme Dev");
+    expect(oauthState?.instanceUrl).toBe(instanceUrl);
   });
 
   it("completes OAuth callback and stores encrypted credentials", async () => {
@@ -279,11 +357,15 @@ describe("Salesforce organization connection", () => {
       state: initiate.body.data.state,
     });
 
-    const replay = await request(app).get("/api/salesforce/callback").query({
-      code: "good-code",
-      state: initiate.body.data.state,
-    });
-    expect(replay.status).toBe(400);
+    const replay = await request(app)
+      .get("/api/salesforce/callback")
+      .query({
+        code: "good-code",
+        state: initiate.body.data.state,
+      })
+      .redirects(0);
+    expect(replay.status).toBe(302);
+    expect(replay.headers.location).toContain("status=error");
 
     const consumed = await SalesforceOAuthState.findOne({
       state: initiate.body.data.state,
@@ -336,12 +418,16 @@ describe("Salesforce organization connection", () => {
       { expiresAt: new Date(Date.now() - 60_000) },
     );
 
-    const response = await request(app).get("/api/salesforce/callback").query({
-      code: "good-code",
-      state: stateValue,
-    });
+    const response = await request(app)
+      .get("/api/salesforce/callback")
+      .query({
+        code: "good-code",
+        state: stateValue,
+      })
+      .redirects(0);
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain("status=error");
   });
 
   it("rejects invalid authorization codes", async () => {
@@ -354,12 +440,16 @@ describe("Salesforce organization connection", () => {
       .get("/api/salesforce/connect")
       .query({ workspaceId });
 
-    const response = await request(app).get("/api/salesforce/callback").query({
-      code: "invalid-code",
-      state: initiate.body.data.state,
-    });
+    const response = await request(app)
+      .get("/api/salesforce/callback")
+      .query({
+        code: "invalid-code",
+        state: initiate.body.data.state,
+      })
+      .redirects(0);
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain("status=error");
   });
 
   it("fails callback when Salesforce identity cannot be retrieved", async () => {
@@ -372,12 +462,16 @@ describe("Salesforce organization connection", () => {
       .get("/api/salesforce/connect")
       .query({ workspaceId });
 
-    const response = await request(app).get("/api/salesforce/callback").query({
-      code: "good-code",
-      state: initiate.body.data.state,
-    });
+    const response = await request(app)
+      .get("/api/salesforce/callback")
+      .query({
+        code: "good-code",
+        state: initiate.body.data.state,
+      })
+      .redirects(0);
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain("status=error");
     const stored = await SalesforceConnection.find({ workspaceId });
     expect(stored).toHaveLength(0);
   });

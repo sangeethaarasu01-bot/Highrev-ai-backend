@@ -50,7 +50,7 @@ const envSchema = z.object({
   SALESFORCE_OAUTH_SCOPES: z
     .string()
     .min(1)
-    .default("api refresh_token openid"),
+    .default("api refresh_token"),
   SALESFORCE_API_VERSION: z
     .string()
     .regex(/^\d+\.\d+$/, "SALESFORCE_API_VERSION must look like 59.0")
@@ -115,6 +115,9 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(600),
+  EMAIL_PROVIDER: z.enum(["resend", "console"]).default("console"),
+  RESEND_API_KEY: z.string().min(1).optional(),
+  EMAIL_FROM: z.string().min(3).optional(),
 }).transform((value) => ({
   ...value,
   SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL:
@@ -123,7 +126,24 @@ const envSchema = z.object({
   GOOGLE_OAUTH_CALLBACK_URL:
     value.GOOGLE_OAUTH_CALLBACK_URL ??
     `http://localhost:${value.PORT}/api/auth/google/callback`,
-}));
+})).superRefine((value, ctx) => {
+  if (value.EMAIL_PROVIDER === "resend") {
+    if (!value.RESEND_API_KEY?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "RESEND_API_KEY is required when EMAIL_PROVIDER=resend",
+        path: ["RESEND_API_KEY"],
+      });
+    }
+    if (!value.EMAIL_FROM?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'EMAIL_FROM is required when EMAIL_PROVIDER=resend (e.g. "TekziIQ <noreply@example.com>")',
+        path: ["EMAIL_FROM"],
+      });
+    }
+  }
+});
 
 export type Env = z.infer<typeof envSchema>;
 

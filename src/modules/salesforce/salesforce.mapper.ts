@@ -28,6 +28,7 @@ export function toPublicSalesforceConnection(
     salesforceOrgId: connection.salesforceOrgId,
     salesforceUserId: connection.salesforceUserId,
     organizationName: connection.organizationName,
+    connectionLabel: connection.connectionLabel,
     username: connection.username,
     email: connection.email,
     instanceUrl: connection.instanceUrl,

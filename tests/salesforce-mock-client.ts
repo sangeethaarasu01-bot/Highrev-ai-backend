@@ -24,8 +24,9 @@ export function createMockSalesforceOAuthClient(
       return realClient.buildAuthorizationUrl(input);
     },
 
-    async exchangeAuthorizationCode({ code, environment }) {
-      void environment;
+    async exchangeAuthorizationCode({ code, oauthHost, codeVerifier }) {
+      void oauthHost;
+      void codeVerifier;
       if (state.failTokenExchange || code === "invalid-code") {
         throw new AppError("invalid_grant", 400);
       }
@@ -39,8 +40,8 @@ export function createMockSalesforceOAuthClient(
       };
     },
 
-    async refreshAccessToken({ refreshToken, environment }) {
-      void environment;
+    async refreshAccessToken({ refreshToken, oauthHost }) {
+      void oauthHost;
       if (refreshToken === "bad-refresh-token") {
         throw new AppError("invalid_grant", 400);
       }

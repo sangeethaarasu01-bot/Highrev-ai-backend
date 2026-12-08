@@ -9,15 +9,17 @@ import type {
 
 export type SalesforceOAuthClient = {
   buildAuthorizationUrl(input: {
-    environment: SalesforceEnvironment;
+    oauthHost: string;
     state: string;
+    codeChallenge: string;
   }): string;
   exchangeAuthorizationCode(input: {
-    environment: SalesforceEnvironment;
+    oauthHost: string;
     code: string;
+    codeVerifier: string;
   }): Promise<SalesforceTokenResponse>;
   refreshAccessToken(input: {
-    environment: SalesforceEnvironment;
+    oauthHost: string;
     refreshToken: string;
   }): Promise<SalesforceTokenResponse>;
   fetchIdentity(identityUrl: string, accessToken: string): Promise<SalesforceIdentityResponse>;
@@ -33,38 +35,35 @@ export type SalesforceOAuthClient = {
   ): Promise<void>;
 };
 
-function loginHost(environment: SalesforceEnvironment): string {
-  return environment === "sandbox"
-    ? "https://test.salesforce.com"
-    : "https://login.salesforce.com";
-}
-
 export function createSalesforceOAuthClient(env: Env): SalesforceOAuthClient {
   return {
-    buildAuthorizationUrl({ environment, state }) {
-      const host = loginHost(environment);
+    buildAuthorizationUrl({ oauthHost, state, codeChallenge }) {
       const params = new URLSearchParams({
         response_type: "code",
         client_id: env.SALESFORCE_CLIENT_ID,
         redirect_uri: env.SALESFORCE_OAUTH_CALLBACK_URL,
         scope: env.SALESFORCE_OAUTH_SCOPES,
         state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        prompt: "consent",
       });
-      return `${host}/services/oauth2/authorize?${params.toString()}`;
+      return `${oauthHost}/services/oauth2/authorize?${params.toString()}`;
     },
 
-    async exchangeAuthorizationCode({ environment, code }) {
-      return postTokenRequest(environment, {
+    async exchangeAuthorizationCode({ oauthHost, code, codeVerifier }) {
+      return postTokenRequest(oauthHost, {
         grant_type: "authorization_code",
         code,
         client_id: env.SALESFORCE_CLIENT_ID,
         client_secret: env.SALESFORCE_CLIENT_SECRET,
         redirect_uri: env.SALESFORCE_OAUTH_CALLBACK_URL,
+        code_verifier: codeVerifier,
       });
     },
 
-    async refreshAccessToken({ environment, refreshToken }) {
-      return postTokenRequest(environment, {
+    async refreshAccessToken({ oauthHost, refreshToken }) {
+      return postTokenRequest(oauthHost, {
         grant_type: "refresh_token",
         refresh_token: refreshToken,
         client_id: env.SALESFORCE_CLIENT_ID,
@@ -112,11 +111,10 @@ export function createSalesforceOAuthClient(env: Env): SalesforceOAuthClient {
 }
 
 async function postTokenRequest(
-  environment: SalesforceEnvironment,
+  oauthHost: string,
   body: Record<string, string>,
 ): Promise<SalesforceTokenResponse> {
-  const host = loginHost(environment);
-  const response = await fetch(`${host}/services/oauth2/token`, {
+  const response = await fetch(`${oauthHost}/services/oauth2/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(body).toString(),

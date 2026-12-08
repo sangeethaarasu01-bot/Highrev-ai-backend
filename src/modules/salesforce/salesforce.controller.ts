@@ -1,8 +1,11 @@
 import type { NextFunction, Request, Response } from "express";
+import { ZodError } from "zod";
 import type { Env } from "../../config/env.js";
+import { AppError } from "../../middleware/error-handler.js";
 import { sendSuccess } from "../../utils/api-response.js";
 import {
   salesforceCallbackQuerySchema,
+  salesforceConnectBodySchema,
   salesforceConnectQuerySchema,
   salesforceWorkspaceQuerySchema,
 } from "./salesforce.validation.js";
@@ -26,12 +29,26 @@ export function createSalesforceController(deps: SalesforceControllerDeps) {
         if (!req.authUserId) {
           throw new Error("Missing auth user");
         }
-        const query = salesforceConnectQuerySchema.parse(req.query);
-        const result = await service.beginConnect(
-          req.authUserId,
-          query.workspaceId,
-          query.environment,
-        );
+        let result: Awaited<ReturnType<typeof service.beginConnect>>;
+        if (req.method === "POST") {
+          const body = salesforceConnectBodySchema.parse(req.body);
+          result = await service.beginConnect(
+            req.authUserId,
+            body.workspaceId,
+            body.environment,
+            {
+              connectionName: body.connectionName,
+              instanceUrl: body.instanceUrl,
+            },
+          );
+        } else {
+          const query = salesforceConnectQuerySchema.parse(req.query);
+          result = await service.beginConnect(
+            req.authUserId,
+            query.workspaceId,
+            query.environment,
+          );
+        }
         sendSuccess(res, result, {
           message: "Salesforce authorization URL generated",
         });
@@ -67,7 +84,11 @@ export function createSalesforceController(deps: SalesforceControllerDeps) {
         });
         res.redirect(302, redirectUrl);
       } catch (error) {
-        next(error);
+        const message = formatOAuthCallbackError(error);
+        const redirectUrl = new URL(env.SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL);
+        redirectUrl.searchParams.set("status", "error");
+        redirectUrl.searchParams.set("message", message);
+        res.redirect(302, redirectUrl.toString());
       }
     },
 
@@ -208,4 +229,14 @@ function normalizeParam(value: string | string[] | undefined): string | undefine
     return value[0];
   }
   return value;
+}
+
+function formatOAuthCallbackError(error: unknown): string {
+  if (error instanceof AppError) {
+    return error.message;
+  }
+  if (error instanceof ZodError) {
+    return error.errors[0]?.message ?? "Invalid Salesforce OAuth callback";
+  }
+  return "Salesforce connection failed";
 }

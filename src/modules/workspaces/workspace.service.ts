@@ -13,6 +13,8 @@ import {
   type WorkspaceRole,
 } from "../memberships/membership.model.js";
 import { Workspace, type WorkspaceDocument } from "./workspace.model.js";
+import { WorkspaceInvitation } from "./workspace-invitation.model.js";
+import { markExpiredPendingInvitations } from "./workspace-invitation.service.js";
 import type { CreateWorkspaceInput, UpdateWorkspaceInput } from "./workspace.validation.js";
 
 export type PublicWorkspace = {
@@ -26,13 +28,16 @@ export type PublicWorkspace = {
   updatedAt: string;
 };
 
+export type WorkspaceMemberStatus = MembershipStatus | "pending";
+
 export type PublicWorkspaceMember = {
-  userId: string;
+  userId: string | null;
+  invitationId?: string;
   fullName: string;
   email: string;
   role: WorkspaceRole;
-  membershipStatus: MembershipStatus;
-  joinedAt: string;
+  membershipStatus: WorkspaceMemberStatus;
+  joinedAt: string | null;
 };
 
 function toPublicWorkspace(workspace: WorkspaceDocument): PublicWorkspace {
@@ -214,6 +219,7 @@ export async function listWorkspaceMembersForUser(
   workspaceId: string,
 ): Promise<PublicWorkspaceMember[]> {
   await assertActiveWorkspaceMembership(userId, workspaceId);
+  await markExpiredPendingInvitations(workspaceId);
 
   const memberships = await WorkspaceMembership.find({
     workspaceId,
@@ -243,5 +249,33 @@ export async function listWorkspaceMembersForUser(
     });
   }
 
+  const pendingInvites = await WorkspaceInvitation.find({
+    workspaceId,
+    status: "pending",
+    expiresAt: { $gt: new Date() },
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+
+  for (const invitation of pendingInvites) {
+    members.push({
+      userId: null,
+      invitationId: invitation._id.toString(),
+      fullName: displayNameFromEmail(invitation.email),
+      email: invitation.email,
+      role: invitation.role,
+      membershipStatus: "pending",
+      joinedAt: null,
+    });
+  }
+
   return members;
+}
+
+function displayNameFromEmail(email: string): string {
+  const local = email.split("@")[0] ?? email;
+  return local
+    .replace(/[._-]+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (character) => character.toUpperCase());
 }

@@ -13,6 +13,7 @@ export type SalesforceConnectionDocument = HydratedDocument<{
   salesforceOrgId: string;
   salesforceUserId: string;
   organizationName: string;
+  connectionLabel?: string;
   username: string;
   email?: string;
   instanceUrl: string;
@@ -60,6 +61,7 @@ const salesforceConnectionSchema = new Schema(
       trim: true,
       maxlength: 255,
     },
+    connectionLabel: { type: String, trim: true, maxlength: 120 },
     username: {
       type: String,
       required: true,

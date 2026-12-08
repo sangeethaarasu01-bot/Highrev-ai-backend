@@ -10,6 +10,10 @@ function readWorkspaceId(req: Request): string | undefined {
   if (Array.isArray(value) && typeof value[0] === "string") {
     return value[0];
   }
+  const body = req.body as { workspaceId?: unknown } | undefined;
+  if (typeof body?.workspaceId === "string") {
+    return body.workspaceId;
+  }
   return undefined;
 }
 
@@ -23,7 +27,7 @@ export function createRequireWorkspaceQueryMembership() {
     const userId = req.authUserId;
 
     if (!workspaceId || !userId) {
-      next(new AppError("workspaceId query parameter is required", 400));
+      next(new AppError("workspaceId is required", 400));
       return;
     }
 

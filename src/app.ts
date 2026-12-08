@@ -17,7 +17,10 @@ import { createAuthRouter } from "./routes/auth.routes.js";
 import type { GoogleOAuthClient } from "./modules/auth/google-oauth.client.js";
 import { createWorkspaceRouter } from "./routes/workspace.routes.js";
 import { createSalesforceRouter } from "./routes/salesforce.routes.js";
-import { createOriginValidationMiddleware } from "./middleware/csrf-origin.js";
+import {
+  buildAllowedFrontendOrigins,
+  createOriginValidationMiddleware,
+} from "./middleware/csrf-origin.js";
 import {
   createLoginRateLimit,
   createRegisterRateLimit,
@@ -71,9 +74,25 @@ export function createApp(deps: CreateAppDeps) {
     }),
   );
 
+  const allowedFrontendOrigins = buildAllowedFrontendOrigins(
+    env.FRONTEND_URL,
+    env.NODE_ENV,
+  );
+
   app.use(
     cors({
-      origin: env.FRONTEND_URL,
+      origin(origin, callback) {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = origin.replace(/\/$/, "");
+        if (allowedFrontendOrigins.has(normalized)) {
+          callback(null, origin);
+          return;
+        }
+        callback(new Error("CORS origin not allowed"));
+      },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization"],

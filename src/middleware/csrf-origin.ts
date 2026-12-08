@@ -8,8 +8,39 @@ function normalizeOrigin(value: string): string {
   return value.replace(/\/$/, "");
 }
 
+export function buildAllowedFrontendOrigins(
+  frontendUrl: string,
+  nodeEnv: string,
+): Set<string> {
+  const allowed = new Set<string>([normalizeOrigin(frontendUrl)]);
+  if (nodeEnv === "development") {
+    try {
+      const parsed = new URL(frontendUrl);
+      if (parsed.hostname === "localhost") {
+        allowed.add(
+          normalizeOrigin(
+            `${parsed.protocol}//127.0.0.1${parsed.port ? `:${parsed.port}` : ""}`,
+          ),
+        );
+      } else if (parsed.hostname === "127.0.0.1") {
+        allowed.add(
+          normalizeOrigin(
+            `${parsed.protocol}//localhost${parsed.port ? `:${parsed.port}` : ""}`,
+          ),
+        );
+      }
+    } catch {
+      // ignore invalid FRONTEND_URL
+    }
+  }
+  return allowed;
+}
+
 export function createOriginValidationMiddleware(env: Env) {
-  const allowedOrigin = normalizeOrigin(env.FRONTEND_URL);
+  const allowedOrigins = buildAllowedFrontendOrigins(
+    env.FRONTEND_URL,
+    env.NODE_ENV,
+  );
 
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!MUTATING_METHODS.has(req.method)) {
@@ -28,7 +59,7 @@ export function createOriginValidationMiddleware(env: Env) {
 
   const referer = req.headers.referer;
 
-    if (origin && origin === allowedOrigin) {
+    if (origin && allowedOrigins.has(origin)) {
       next();
       return;
     }
@@ -36,7 +67,7 @@ export function createOriginValidationMiddleware(env: Env) {
     if (referer) {
       try {
         const refererOrigin = normalizeOrigin(new URL(referer).origin);
-        if (refererOrigin === allowedOrigin) {
+        if (allowedOrigins.has(refererOrigin)) {
           next();
           return;
         }

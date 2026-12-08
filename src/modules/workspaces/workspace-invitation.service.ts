@@ -17,6 +17,8 @@ import {
   generateInvitationToken,
   hashInvitationToken,
 } from "../../utils/invitation-token.js";
+import { getEnv } from "../../config/env.js";
+import { createEmailService } from "../email/email.service.js";
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -48,7 +50,7 @@ function toPublicInvitation(
   };
 }
 
-async function markExpiredPendingInvitations(
+export async function markExpiredPendingInvitations(
   workspaceId?: string,
 ): Promise<void> {
   const query: Record<string, unknown> = {
@@ -61,11 +63,19 @@ async function markExpiredPendingInvitations(
   await WorkspaceInvitation.updateMany(query, { status: "expired" });
 }
 
+function getEmailService() {
+  return createEmailService({ env: getEnv() });
+}
+
 export async function createWorkspaceInvitation(
   actorUserId: string,
   workspaceId: string,
   input: { email: string; role: Exclude<WorkspaceRole, "owner"> },
-): Promise<{ invitation: PublicWorkspaceInvitation; token: string }> {
+): Promise<{
+  invitation: PublicWorkspaceInvitation;
+  emailSent: boolean;
+  token?: string;
+}> {
   await assertWorkspaceRole(actorUserId, workspaceId, ["owner", "admin"]);
 
   const workspace = await Workspace.findOne({ _id: workspaceId, status: "active" });
@@ -111,9 +121,35 @@ export async function createWorkspaceInvitation(
       expiresAt,
     });
 
+    const env = getEnv();
+    const acceptUrl = `${env.FRONTEND_URL}/invite/accept?token=${encodeURIComponent(token)}`;
+    const inviter = await User.findById(actorUserId).lean();
+
+    let emailSent = false;
+    try {
+      await getEmailService().sendWorkspaceInvitationEmail({
+        to: normalizedEmail,
+        workspaceName: workspace.name,
+        inviterName: inviter?.fullName?.trim() || "A teammate",
+        role: input.role,
+        acceptUrl,
+      });
+      emailSent = true;
+    } catch (error) {
+      if (env.EMAIL_PROVIDER === "resend") {
+        invitation.status = "revoked";
+        invitation.revokedAt = new Date();
+        await invitation.save();
+        throw error;
+      }
+    }
+
+    const includeToken = env.EMAIL_PROVIDER === "console";
+
     return {
       invitation: toPublicInvitation(invitation),
-      token,
+      emailSent,
+      token: includeToken ? token : undefined,
     };
   } catch (error) {
     if (
