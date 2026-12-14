@@ -7,7 +7,7 @@ import {
   hashSessionToken,
 } from "../src/utils/session-token.js";
 import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js";
-import { createTestApp, withOrigin } from "./helpers.js";
+import { createTestApp, verifyRegisteredUserFromResponse, withOrigin } from "./helpers.js";
 
 describe("authentication API", () => {
   beforeAll(async () => {
@@ -161,7 +161,10 @@ describe("authentication API", () => {
   it("returns profile and workspace memberships on /me", async () => {
     const app = createTestApp();
     const agent = request.agent(app);
-    await withOrigin(agent.post("/api/auth/register")).send(registerPayload);
+    const registered = await withOrigin(agent.post("/api/auth/register")).send(
+      registerPayload,
+    );
+    await verifyRegisteredUserFromResponse(agent, registered);
     await withOrigin(agent.post("/api/auth/login")).send({
       email: registerPayload.email,
       password: registerPayload.password,

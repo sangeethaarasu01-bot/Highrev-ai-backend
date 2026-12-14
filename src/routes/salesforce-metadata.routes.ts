@@ -22,6 +22,9 @@ import { createFlowController } from "../modules/salesforce/metadata/flow.contro
 import { createSecurityExtractionProcessor } from "../modules/salesforce/metadata/security-extraction.processor.js";
 import { createSecurityExtractionService } from "../modules/salesforce/metadata/security-extraction.service.js";
 import { createSecurityController } from "../modules/salesforce/metadata/security.controller.js";
+import { createLwcExtractionProcessor } from "../modules/salesforce/metadata/lwc-extraction.processor.js";
+import { createLwcExtractionService } from "../modules/salesforce/metadata/lwc-extraction.service.js";
+import { createLwcController } from "../modules/salesforce/metadata/lwc.controller.js";
 import { createMetadataExtractionService } from "../modules/salesforce/metadata/metadata-extraction.service.js";
 import { createMetadataController } from "../modules/salesforce/metadata/metadata.controller.js";
 import type { SalesforceRestClient } from "../modules/salesforce/metadata/salesforce-rest.client.js";
@@ -82,6 +85,7 @@ export function createSalesforceMetadataRouter(
     logger: deps.logger,
     salesforceService,
     createRestClient: deps.restClientFactory,
+    createMetadataApiClient: deps.metadataApiClientFactory,
   });
   const apexProcessor = createApexExtractionProcessor({
     env: deps.env,
@@ -104,11 +108,18 @@ export function createSalesforceMetadataRouter(
     salesforceService,
     createSecurityClient: deps.securityClientFactory,
   });
+  const lwcProcessor = createLwcExtractionProcessor({
+    env: deps.env,
+    logger: deps.logger,
+    salesforceService,
+    createToolingClient: deps.toolingClientFactory,
+  });
   const compositeProcessor = createMetadataJobRouter({
     objectMetadataRunner: objectProcessor,
     apexMetadataRunner: apexProcessor,
     flowMetadataRunner: flowProcessor,
     securityMetadataRunner: securityProcessor,
+    lwcMetadataRunner: lwcProcessor,
   });
 
   const metadataQueue = createInProcessMetadataQueue(compositeProcessor);
@@ -126,6 +137,8 @@ export function createSalesforceMetadataRouter(
   const flowController = createFlowController(flowService);
   const securityService = createSecurityExtractionService({ metadataQueue });
   const securityController = createSecurityController(securityService);
+  const lwcService = createLwcExtractionService({ metadataQueue });
+  const lwcController = createLwcController(lwcService);
   const extractRateLimit = createSalesforceMetadataExtractRateLimit(deps.env);
 
   router.post(
@@ -143,6 +156,9 @@ export function createSalesforceMetadataRouter(
   router.get("/objects/:objectId", ...memberAccess, controller.getObject);
   router.get("/objects/:objectId/fields", ...memberAccess, controller.listObjectFields);
   router.get("/relationships", ...memberAccess, controller.listRelationships);
+  router.get("/validation-rules", ...memberAccess, controller.listValidationRules);
+  router.get("/record-types", ...memberAccess, controller.listRecordTypes);
+  router.get("/page-layouts", ...memberAccess, controller.listPageLayouts);
 
   router.post(
     "/apex/extract",
@@ -225,6 +241,17 @@ export function createSalesforceMetadataRouter(
     ...memberAccess,
     securityController.listComponentAccess,
   );
+
+  router.post(
+    "/lwc/extract",
+    requireAuth,
+    extractRateLimit,
+    requireWorkspaceQuery,
+    createRequireWorkspaceRole("member"),
+    lwcController.extract,
+  );
+  router.get("/lwc/bundles", ...memberAccess, lwcController.listBundles);
+  router.get("/lwc/resources", ...memberAccess, lwcController.listResources);
 
   return router;
 }

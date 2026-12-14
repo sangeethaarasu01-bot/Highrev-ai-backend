@@ -1,7 +1,11 @@
 import mongoose, { Schema, type HydratedDocument, type Model, type Types } from "mongoose";
 import type { SecurityParentKind } from "./salesforce-object-permission-metadata.model.js";
 
-export type ComponentAccessType = "apex_class" | "visualforce_page" | "other";
+export type ComponentAccessType =
+  | "apex_class"
+  | "visualforce_page"
+  | "lightning_component"
+  | "other";
 
 export type SalesforceComponentAccessMetadataDocument = HydratedDocument<{
   workspaceId: Types.ObjectId;
@@ -42,7 +46,7 @@ const salesforceComponentAccessMetadataSchema = new Schema(
     },
     componentType: {
       type: String,
-      enum: ["apex_class", "visualforce_page", "other"],
+      enum: ["apex_class", "visualforce_page", "lightning_component", "other"],
       required: true,
       index: true,
     },

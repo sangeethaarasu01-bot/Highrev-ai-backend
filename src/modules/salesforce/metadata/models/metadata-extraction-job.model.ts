@@ -10,7 +10,8 @@ export type MetadataExtractionJobType =
   | "object_metadata"
   | "apex_metadata"
   | "flow_metadata"
-  | "security_metadata";
+  | "security_metadata"
+  | "lwc_metadata";
 
 export type MetadataExtractionJobDocument = HydratedDocument<{
   jobType: MetadataExtractionJobType;
@@ -22,6 +23,9 @@ export type MetadataExtractionJobDocument = HydratedDocument<{
   objectCount: number;
   fieldCount: number;
   relationshipCount: number;
+  validationRuleCount: number;
+  recordTypeCount: number;
+  pageLayoutCount: number;
   apexClassCount: number;
   apexTriggerCount: number;
   flowCount: number;
@@ -35,6 +39,8 @@ export type MetadataExtractionJobDocument = HydratedDocument<{
   grantedFieldPermissionCount: number;
   systemPermissionCount: number;
   componentAccessCount: number;
+  lwcBundleCount: number;
+  lwcResourceCount: number;
   failedComponentCount: number;
   snapshotId?: Types.ObjectId;
   errorMessage?: string;
@@ -70,7 +76,13 @@ const metadataExtractionJobSchema = new Schema(
     },
     jobType: {
       type: String,
-      enum: ["object_metadata", "apex_metadata", "flow_metadata", "security_metadata"],
+      enum: [
+        "object_metadata",
+        "apex_metadata",
+        "flow_metadata",
+        "security_metadata",
+        "lwc_metadata",
+      ],
       required: true,
       default: "object_metadata",
       index: true,
@@ -86,6 +98,9 @@ const metadataExtractionJobSchema = new Schema(
     objectCount: { type: Number, required: true, default: 0, min: 0 },
     fieldCount: { type: Number, required: true, default: 0, min: 0 },
     relationshipCount: { type: Number, required: true, default: 0, min: 0 },
+    validationRuleCount: { type: Number, required: true, default: 0, min: 0 },
+    recordTypeCount: { type: Number, required: true, default: 0, min: 0 },
+    pageLayoutCount: { type: Number, required: true, default: 0, min: 0 },
     apexClassCount: { type: Number, required: true, default: 0, min: 0 },
     apexTriggerCount: { type: Number, required: true, default: 0, min: 0 },
     flowCount: { type: Number, required: true, default: 0, min: 0 },
@@ -99,6 +114,8 @@ const metadataExtractionJobSchema = new Schema(
     grantedFieldPermissionCount: { type: Number, required: true, default: 0, min: 0 },
     systemPermissionCount: { type: Number, required: true, default: 0, min: 0 },
     componentAccessCount: { type: Number, required: true, default: 0, min: 0 },
+    lwcBundleCount: { type: Number, required: true, default: 0, min: 0 },
+    lwcResourceCount: { type: Number, required: true, default: 0, min: 0 },
     failedComponentCount: { type: Number, required: true, default: 0, min: 0 },
     snapshotId: { type: Schema.Types.ObjectId, ref: "SalesforceMetadataSnapshot" },
     errorMessage: { type: String, maxlength: 2000 },

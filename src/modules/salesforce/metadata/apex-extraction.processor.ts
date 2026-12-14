@@ -14,6 +14,7 @@ import {
   type SalesforceToolingClient,
 } from "./salesforce-tooling.client.js";
 import type { SourceCodeStorage } from "./storage/source-code-storage.js";
+import { logMetadataExtractionAudit } from "./metadata-extraction-audit.js";
 
 export type ApexExtractionProcessorDeps = {
   env: Env;
@@ -138,6 +139,17 @@ export function createApexExtractionProcessor(
     let apexClassCount = 0;
     let apexTriggerCount = 0;
     let failedComponentCount = 0;
+
+    logMetadataExtractionAudit(deps.logger, {
+      action: "metadata.extraction.started",
+      actorId: job.createdBy.toString(),
+      workspaceId: job.workspaceId.toString(),
+      salesforceConnectionId: job.salesforceConnectionId.toString(),
+      jobId: job._id.toString(),
+      jobType: job.jobType,
+      snapshotId: snapshot._id.toString(),
+      result: "processing",
+    });
 
     try {
       await MetadataExtractionJob.updateOne(
@@ -279,6 +291,24 @@ export function createApexExtractionProcessor(
           },
         },
       );
+
+      logMetadataExtractionAudit(deps.logger, {
+        action:
+          finalStatus === "failed"
+            ? "metadata.extraction.failed"
+            : partialFailure
+              ? "metadata.extraction.partial"
+              : "metadata.extraction.completed",
+        actorId: job.createdBy.toString(),
+        workspaceId: job.workspaceId.toString(),
+        salesforceConnectionId: job.salesforceConnectionId.toString(),
+        jobId: job._id.toString(),
+        jobType: job.jobType,
+        snapshotId: snapshot._id.toString(),
+        result: finalStatus,
+        failedComponentCount,
+        errorCategory: finalStatus === "failed" ? "no_apex_components" : undefined,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Apex extraction failed";
 
@@ -301,6 +331,18 @@ export function createApexExtractionProcessor(
           },
         },
       );
+
+      logMetadataExtractionAudit(deps.logger, {
+        action: "metadata.extraction.failed",
+        actorId: job.createdBy.toString(),
+        workspaceId: job.workspaceId.toString(),
+        salesforceConnectionId: job.salesforceConnectionId.toString(),
+        jobId: job._id.toString(),
+        jobType: job.jobType,
+        snapshotId: snapshot._id.toString(),
+        result: "failed",
+        errorCategory: "extraction_exception",
+      });
     }
   }
 

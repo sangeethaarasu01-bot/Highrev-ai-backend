@@ -428,7 +428,7 @@ export function createSecurityExtractionService(deps: SecurityExtractionServiceD
       salesforceConnectionId?: string;
       parentKind?: "profile" | "permission_set";
       parentId?: string;
-      componentType?: "apex_class" | "visualforce_page" | "other";
+      componentType?: "apex_class" | "visualforce_page" | "lightning_component" | "other";
       page: number;
       limit: number;
     },

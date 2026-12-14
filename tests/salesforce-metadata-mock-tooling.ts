@@ -3,8 +3,11 @@ import type { SalesforceToolingClient } from "../src/modules/salesforce/metadata
 import type {
   ToolingApexClassRecord,
   ToolingApexTriggerRecord,
+  ToolingFlowDefinitionEntityRecord,
   ToolingFlowDefinitionRecord,
   ToolingFlowVersionRecord,
+  ToolingLwcBundleRecord,
+  ToolingLwcResourceRecord,
 } from "../src/modules/salesforce/metadata/salesforce-tooling.types.js";
 
 export type MockToolingState = {
@@ -16,6 +19,11 @@ export type MockToolingState = {
   failFlowDefinitions?: boolean;
   failFlowVersions?: boolean;
   emptyFlows?: boolean;
+  emptyLwc?: boolean;
+  failLwcBundles?: boolean;
+  flowDefinitions?: ToolingFlowDefinitionRecord[];
+  flowDefinitionEntities?: ToolingFlowDefinitionEntityRecord[];
+  flowVersions?: ToolingFlowVersionRecord[];
   /** @internal shared across tooling client instances for a single mock app */
   _unauthorizedConsumed?: boolean;
 };
@@ -51,6 +59,34 @@ const mockClasses: ToolingApexClassRecord[] = [
     Status: "Active",
     Body: "x".repeat(500),
     IsValid: true,
+  },
+];
+
+const mockLwcBundles: ToolingLwcBundleRecord[] = [
+  {
+    Id: "0RbMOCKBUNDLE01",
+    DeveloperName: "helloWorld",
+    MasterLabel: "Hello World",
+    ApiVersion: 59,
+    IsExposed: true,
+    LastModifiedDate: "2026-01-01T00:00:00.000Z",
+  },
+];
+
+const mockLwcResources: ToolingLwcResourceRecord[] = [
+  {
+    Id: "0RcMOCKRESOURCE1",
+    LightningComponentBundleId: "0RbMOCKBUNDLE01",
+    FilePath: "helloWorld.js",
+    Format: "js",
+    Source: "export default class HelloWorld extends LightningElement {}",
+  },
+  {
+    Id: "0RcMOCKRESOURCE2",
+    LightningComponentBundleId: "0RbMOCKBUNDLE01",
+    FilePath: "helloWorld.html",
+    Format: "html",
+    Source: "<template>Hello</template>",
   },
 ];
 
@@ -221,6 +257,15 @@ export const mockFlowDefinitions: ToolingFlowDefinitionRecord[] = [
   },
 ];
 
+export const mockFlowDefinitionEntities: ToolingFlowDefinitionEntityRecord[] =
+  mockFlowDefinitions.map((item) => ({
+    Id: item.DurableId,
+    DeveloperName: item.ApiName,
+    NamespacePrefix: item.NamespacePrefix ?? null,
+    ActiveVersionId: item.ActiveVersionId,
+    LatestVersionId: item.LatestVersionId,
+  }));
+
 export const mockFlowVersions: ToolingFlowVersionRecord[] = [
   {
     Id: "301MOCKFLOW0001",
@@ -338,7 +383,15 @@ export function createMockSalesforceToolingClient(
       if (state.emptyFlows) {
         return [];
       }
-      return mockFlowDefinitions;
+      return state.flowDefinitions ?? mockFlowDefinitions;
+    },
+
+    async queryAllFlowDefinitionEntities() {
+      guard(state);
+      if (state.failFlowDefinitions || state.emptyFlows) {
+        return [];
+      }
+      return state.flowDefinitionEntities ?? mockFlowDefinitionEntities;
     },
 
     async queryAllFlowVersions() {
@@ -349,7 +402,47 @@ export function createMockSalesforceToolingClient(
       if (state.emptyFlows) {
         return [];
       }
-      return mockFlowVersions;
+      return state.flowVersions ?? mockFlowVersions;
+    },
+
+    async queryFlowVersionsByIds(ids: string[]) {
+      guard(state);
+      if (state.failFlowVersions) {
+        throw new AppError("Flow query failed", 502);
+      }
+      if (state.emptyFlows) {
+        return [];
+      }
+      const source = state.flowVersions ?? mockFlowVersions;
+      const wanted = new Set(ids);
+      return source.filter((version) => wanted.has(version.Id));
+    },
+
+    async queryFlowVersionById(id: string) {
+      const versions = await this.queryFlowVersionsByIds([id]);
+      return versions[0] ?? null;
+    },
+
+    async queryAllLwcBundles() {
+      guard(state);
+      if (state.failLwcBundles) {
+        throw new AppError("LightningComponentBundle query failed", 502);
+      }
+      if (state.emptyLwc) {
+        return [];
+      }
+      return mockLwcBundles;
+    },
+
+    async queryAllLwcResources() {
+      guard(state);
+      if (state.failLwcBundles) {
+        throw new AppError("LightningComponentResource query failed", 502);
+      }
+      if (state.emptyLwc) {
+        return [];
+      }
+      return mockLwcResources;
     },
   };
 }

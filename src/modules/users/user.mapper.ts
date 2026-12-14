@@ -6,6 +6,8 @@ export type PublicUser = {
   email: string;
   isActive: boolean;
   emailVerified: boolean;
+  pendingEmail?: string;
+  canChangePassword: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -17,6 +19,8 @@ export function toPublicUser(user: UserDocument): PublicUser {
     email: user.email,
     isActive: user.isActive,
     emailVerified: user.emailVerified,
+    pendingEmail: user.pendingEmail,
+    canChangePassword: !user.googleId,
     createdAt: user.createdAt.toISOString(),
     updatedAt: user.updatedAt.toISOString(),
   };

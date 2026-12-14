@@ -13,9 +13,16 @@ import {
   type WorkspaceRole,
 } from "../memberships/membership.model.js";
 import { Workspace, type WorkspaceDocument } from "./workspace.model.js";
-import { WorkspaceInvitation } from "./workspace-invitation.model.js";
-import { markExpiredPendingInvitations } from "./workspace-invitation.service.js";
+import {
+  WorkspaceInvitation,
+  type InvitationStatus,
+} from "./workspace-invitation.model.js";
+import {
+  markExpiredPendingInvitations,
+  userHasPendingWorkspaceInvitation,
+} from "./workspace-invitation.service.js";
 import type { CreateWorkspaceInput, UpdateWorkspaceInput } from "./workspace.validation.js";
+import { assertUserEmailVerifiedForWorkspaceAction } from "../auth/account.service.js";
 
 export type PublicWorkspace = {
   id: string;
@@ -28,7 +35,12 @@ export type PublicWorkspace = {
   updatedAt: string;
 };
 
-export type WorkspaceMemberStatus = MembershipStatus | "pending";
+export type WorkspaceMemberStatus =
+  | MembershipStatus
+  | "pending"
+  | "declined"
+  | "expired"
+  | "revoked";
 
 export type PublicWorkspaceMember = {
   userId: string | null;
@@ -39,6 +51,15 @@ export type PublicWorkspaceMember = {
   membershipStatus: WorkspaceMemberStatus;
   joinedAt: string | null;
 };
+
+function invitationStatusToMemberStatus(
+  status: InvitationStatus,
+): WorkspaceMemberStatus {
+  if (status === "accepted") {
+    return "active";
+  }
+  return status;
+}
 
 function toPublicWorkspace(workspace: WorkspaceDocument): PublicWorkspace {
   return {
@@ -75,6 +96,14 @@ export async function createWorkspaceForUser(
   userId: string,
   input: CreateWorkspaceInput,
 ): Promise<PublicWorkspace> {
+  await assertUserEmailVerifiedForWorkspaceAction(userId);
+  const user = await User.findById(userId).select("email");
+  if (user && (await userHasPendingWorkspaceInvitation(user.email))) {
+    throw new AppError(
+      "You have a pending workspace invitation. Accept it to join your team workspace instead of creating a new one.",
+      409,
+    );
+  }
   try {
     return await runInTransaction(async (session) => {
       const slug = await allocateUniqueSlug(input.name, session);
@@ -223,7 +252,7 @@ export async function listWorkspaceMembersForUser(
 
   const memberships = await WorkspaceMembership.find({
     workspaceId,
-    status: "active",
+    status: { $in: ["active", "inactive"] },
   })
     .sort({ joinedAt: 1 })
     .lean();
@@ -265,6 +294,25 @@ export async function listWorkspaceMembersForUser(
       email: invitation.email,
       role: invitation.role,
       membershipStatus: "pending",
+      joinedAt: null,
+    });
+  }
+
+  const closedInvites = await WorkspaceInvitation.find({
+    workspaceId,
+    status: { $in: ["declined", "expired", "revoked"] },
+  })
+    .sort({ updatedAt: -1 })
+    .lean();
+
+  for (const invitation of closedInvites) {
+    members.push({
+      userId: null,
+      invitationId: invitation._id.toString(),
+      fullName: displayNameFromEmail(invitation.email),
+      email: invitation.email,
+      role: invitation.role,
+      membershipStatus: invitationStatusToMemberStatus(invitation.status),
       joinedAt: null,
     });
   }

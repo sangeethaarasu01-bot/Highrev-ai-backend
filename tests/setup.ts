@@ -1,6 +1,9 @@
 process.env.NODE_ENV = "test";
 process.env.PORT = "5000";
+// Default URI is overwritten by tests/db.ts (memory server or TEST_MONGODB_URI).
 process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/highrev-test";
+// Optional: point at a local replica set to skip mongodb-memory-server download, e.g.
+// TEST_MONGODB_URI=mongodb://127.0.0.1:27017/highrev_test?replicaSet=rs0
 process.env.FRONTEND_URL = "http://localhost:3000";
 process.env.LOG_LEVEL = "silent";
 process.env.SESSION_COOKIE_NAME = "highrev_session";
@@ -20,6 +23,7 @@ process.env.SALESFORCE_TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base
 process.env.RATE_LIMIT_SALESFORCE_CONNECT_MAX = "100";
 process.env.SALESFORCE_METADATA_CONCURRENCY = "3";
 process.env.SALESFORCE_METADATA_MAX_RETRIES = "4";
+process.env.SALESFORCE_METADATA_READ_BATCH_SIZE = "10";
 process.env.RATE_LIMIT_SALESFORCE_METADATA_EXTRACT_MAX = "100";
 process.env.SALESFORCE_APEX_MAX_SOURCE_BYTES = "1048576";
 process.env.SALESFORCE_FLOW_MAX_METADATA_BYTES = "1048576";
@@ -28,3 +32,5 @@ process.env.GOOGLE_CLIENT_SECRET = "test-google-client-secret";
 process.env.GOOGLE_OAUTH_CALLBACK_URL =
   "http://localhost:5000/api/auth/google/callback";
 process.env.EMAIL_PROVIDER = "console";
+// Allow first-run MongoDB Memory Server binary download without hook timeouts (see vitest hookTimeout).
+process.env.MONGOMS_DOWNLOAD_TIMEOUT = "120000";

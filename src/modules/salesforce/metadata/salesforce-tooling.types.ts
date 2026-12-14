@@ -38,6 +38,14 @@ export type ToolingApexTriggerRecord = {
   UsageAfterUndelete?: boolean;
 };
 
+export type ToolingFlowDefinitionEntityRecord = {
+  Id: string;
+  DeveloperName: string;
+  NamespacePrefix?: string | null;
+  ActiveVersionId?: string | null;
+  LatestVersionId?: string | null;
+};
+
 export type ToolingFlowDefinitionRecord = {
   DurableId: string;
   ApiName: string;
@@ -70,4 +78,22 @@ export type ToolingFlowVersionRecord = {
   CreatedDate?: string;
   LastModifiedDate?: string;
   LastModifiedById?: string;
+};
+
+export type ToolingLwcBundleRecord = {
+  Id: string;
+  DeveloperName: string;
+  MasterLabel: string;
+  NamespacePrefix?: string | null;
+  ApiVersion: number;
+  IsExposed?: boolean | null;
+  LastModifiedDate?: string;
+};
+
+export type ToolingLwcResourceRecord = {
+  Id: string;
+  LightningComponentBundleId: string;
+  FilePath: string;
+  Format: string;
+  Source?: string | null;
 };

@@ -9,6 +9,8 @@ import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js"
 import { createTestApp, withOrigin } from "./helpers.js";
 import { createMockSalesforceOAuthClient } from "./salesforce-mock-client.js";
 import { createMockSalesforceRestClient } from "./salesforce-metadata-mock-rest.js";
+import { createMockSalesforceMetadataApiClient } from "./salesforce-metadata-mock-api.js";
+import { SalesforceValidationRuleMetadata } from "../src/modules/salesforce/metadata/models/salesforce-validation-rule-metadata.model.js";
 import { encryptField } from "../src/utils/field-encryption.js";
 
 async function waitForJob(
@@ -43,11 +45,16 @@ describe("Salesforce metadata extraction", () => {
   });
 
   async function registerLoginCreateWorkspace(agent: request.SuperAgentTest) {
-    await withOrigin(agent.post("/api/auth/register")).send({
+    const registered = await withOrigin(agent.post("/api/auth/register")).send({
       fullName: "Metadata User",
       email: "metadata@highrev.test",
       password: "Str0ngPass!",
     });
+    if (registered.body.data?.verificationToken) {
+      await withOrigin(agent.post("/api/auth/verify-email")).send({
+        token: registered.body.data.verificationToken,
+      });
+    }
     await withOrigin(agent.post("/api/auth/login")).send({
       email: "metadata@highrev.test",
       password: "Str0ngPass!",
@@ -83,6 +90,7 @@ describe("Salesforce metadata extraction", () => {
     return createTestApp(() => "connected", {
       salesforceOAuthClient: createMockSalesforceOAuthClient(env),
       salesforceRestClientFactory: () => createMockSalesforceRestClient(restState),
+      salesforceMetadataApiClientFactory: () => createMockSalesforceMetadataApiClient(),
     });
   }
 
@@ -124,6 +132,28 @@ describe("Salesforce metadata extraction", () => {
     });
     expect(account).toBeTruthy();
     expect(customObject).toBeTruthy();
+
+    const objectSearch = await agent.get("/api/salesforce/metadata/objects").query({
+      workspaceId,
+      snapshotId: job.snapshotId,
+      search: "acc",
+    });
+    expect(objectSearch.status).toBe(200);
+    expect(
+      objectSearch.body.data.objects.some(
+        (row: { apiName: string }) => row.apiName === "Account",
+      ),
+    ).toBe(true);
+
+    const fieldSearch = await agent
+      .get(`/api/salesforce/metadata/objects/${account!._id.toString()}/fields`)
+      .query({
+        workspaceId,
+        search: "Owner",
+      });
+    expect(fieldSearch.status).toBe(200);
+    expect(fieldSearch.body.data.fields).toHaveLength(1);
+    expect(fieldSearch.body.data.fields[0].apiName).toBe("OwnerId");
 
     const relationships = await SalesforceRelationshipMetadata.find({
       snapshotId: job.snapshotId,
@@ -330,6 +360,70 @@ describe("Salesforce metadata extraction", () => {
       { $match: { count: { $gt: 1 } } },
     ]);
     expect(duplicates).toHaveLength(0);
+  });
+
+  it("extracts validation rules and lists them for a snapshot", async () => {
+    const app = createMetadataApp();
+    const agent = request.agent(app);
+    const workspaceId = await registerLoginCreateWorkspace(agent);
+    const me = await agent.get("/api/auth/me");
+    const connection = await createConnection(workspaceId, me.body.data.user.id);
+
+    const extract = await withOrigin(
+      agent.post("/api/salesforce/metadata/extract").query({ workspaceId }),
+    ).send({
+      workspaceId,
+      salesforceConnectionId: connection._id.toString(),
+    });
+    const job = await waitForJob(agent, workspaceId, extract.body.data.job.id, "completed");
+
+    expect(job.validationRuleCount).toBeGreaterThanOrEqual(1);
+
+    const stored = await SalesforceValidationRuleMetadata.findOne({
+      snapshotId: job.snapshotId,
+      apiName: "Require_Phone",
+    });
+    expect(stored?.objectApiName).toBe("Account");
+
+    const list = await agent.get("/api/salesforce/metadata/validation-rules").query({
+      workspaceId,
+      snapshotId: job.snapshotId,
+    });
+    expect(list.status).toBe(200);
+    expect(list.body.data.validationRules.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("blocks cross-workspace validation rule metadata access", async () => {
+    const app = createMetadataApp();
+    const agentA = request.agent(app);
+    const agentB = request.agent(app);
+    const workspaceA = await registerLoginCreateWorkspace(agentA);
+    const me = await agentA.get("/api/auth/me");
+    const connection = await createConnection(workspaceA, me.body.data.user.id);
+
+    const extract = await withOrigin(
+      agentA.post("/api/salesforce/metadata/extract").query({ workspaceId: workspaceA }),
+    ).send({
+      workspaceId: workspaceA,
+      salesforceConnectionId: connection._id.toString(),
+    });
+    const job = await waitForJob(agentA, workspaceA, extract.body.data.job.id, "completed");
+
+    await withOrigin(agentB.post("/api/auth/register")).send({
+      fullName: "Explorer Other",
+      email: "explorer@highrev.test",
+      password: "Str0ngPass!",
+    });
+    await withOrigin(agentB.post("/api/auth/login")).send({
+      email: "explorer@highrev.test",
+      password: "Str0ngPass!",
+    });
+
+    const response = await agentB
+      .get("/api/salesforce/metadata/validation-rules")
+      .query({ workspaceId: workspaceA, snapshotId: job.snapshotId });
+
+    expect(response.status).toBe(403);
   });
 
   it("blocks cross-workspace metadata access", async () => {

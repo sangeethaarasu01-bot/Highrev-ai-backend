@@ -118,6 +118,31 @@ const envSchema = z.object({
   EMAIL_PROVIDER: z.enum(["resend", "console"]).default("console"),
   RESEND_API_KEY: z.string().min(1).optional(),
   EMAIL_FROM: z.string().min(3).optional(),
+  PASSWORD_RESET_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(60 * 60),
+  EMAIL_VERIFICATION_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(60 * 60 * 24),
+  RATE_LIMIT_PASSWORD_RESET_MAX: z.coerce.number().int().positive().default(5),
+  SALESFORCE_CONNECTION_LIMIT: z.coerce.number().int().positive().default(2),
+  SALESFORCE_METADATA_READ_BATCH_SIZE: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(50)
+    .default(10),
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  ANTHROPIC_MODEL: z.string().min(1).default("claude-sonnet-4-20250514"),
+  ORGANIZATION_ANALYSIS_MAX_CONTEXT_CHARS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(120_000),
 }).transform((value) => ({
   ...value,
   SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL:

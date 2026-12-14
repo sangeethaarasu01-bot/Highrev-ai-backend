@@ -13,6 +13,10 @@ export type SalesforceProfileMetadataDocument = HydratedDocument<{
   userLicense?: string;
   loginHours?: string;
   loginIpRanges: Array<{ startAddress?: string; endAddress?: string }>;
+  tabVisibilities: Array<{ tab: string; visibility: string }>;
+  applicationVisibilities: Array<{ application: string; visible: boolean; default: boolean }>;
+  apexClassAccesses: Array<{ apexClass: string; enabled: boolean }>;
+  pageAccesses: Array<{ apexPage: string; enabled: boolean }>;
   createdAt: Date;
   updatedAt: Date;
 }>;
@@ -42,6 +46,28 @@ const salesforceProfileMetadataSchema = new Schema(
           endAddress: { type: String, maxlength: 64 },
         },
       ],
+      default: [],
+    },
+    tabVisibilities: {
+      type: [{ tab: { type: String, maxlength: 255 }, visibility: { type: String, maxlength: 64 } }],
+      default: [],
+    },
+    applicationVisibilities: {
+      type: [
+        {
+          application: { type: String, maxlength: 255 },
+          visible: { type: Boolean, required: true },
+          default: { type: Boolean, required: true },
+        },
+      ],
+      default: [],
+    },
+    apexClassAccesses: {
+      type: [{ apexClass: { type: String, maxlength: 255 }, enabled: { type: Boolean, required: true } }],
+      default: [],
+    },
+    pageAccesses: {
+      type: [{ apexPage: { type: String, maxlength: 255 }, enabled: { type: Boolean, required: true } }],
       default: [],
     },
   },

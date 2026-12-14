@@ -27,6 +27,14 @@ export const metadataObjectsQuerySchema = metadataWorkspaceQuerySchema.merge(
     .optional()
     .transform((value) => (value === undefined ? undefined : value === "true")),
   apiName: z.string().min(1).optional(),
+  search: z.string().min(1).optional(),
+});
+
+export const metadataObjectFieldsQuerySchema = metadataWorkspaceQuerySchema.merge(
+  metadataPaginationQuerySchema,
+).extend({
+  search: z.string().min(1).optional(),
+  dataType: z.string().min(1).optional(),
 });
 
 export const metadataRelationshipsQuerySchema = metadataWorkspaceQuerySchema
@@ -36,6 +44,13 @@ export const metadataRelationshipsQuerySchema = metadataWorkspaceQuerySchema
       .enum(["lookup", "master_detail", "child_relationship"])
       .optional(),
     sourceObject: z.string().min(1).optional(),
+  });
+
+export const metadataObjectArtifactsQuerySchema = metadataWorkspaceQuerySchema
+  .merge(metadataPaginationQuerySchema)
+  .extend({
+    objectApiName: z.string().min(1).optional(),
+    apiName: z.string().min(1).optional(),
   });
 
 export const metadataObjectFieldsParamsSchema = z.object({

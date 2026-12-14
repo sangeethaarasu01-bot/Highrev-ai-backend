@@ -5,6 +5,8 @@ import {
   metadataObjectsQuerySchema,
   metadataPaginationQuerySchema,
   metadataRelationshipsQuerySchema,
+  metadataObjectArtifactsQuerySchema,
+  metadataObjectFieldsQuerySchema,
   metadataWorkspaceQuerySchema,
 } from "./metadata.validation.js";
 import type { createMetadataExtractionService } from "./metadata-extraction.service.js";
@@ -131,18 +133,21 @@ export function createMetadataController(
         if (!req.authUserId) {
           throw new Error("Missing auth user");
         }
-        const workspaceId = metadataWorkspaceQuerySchema.parse(req.query).workspaceId;
-        const pagination = metadataPaginationQuerySchema.parse(req.query);
+        const fieldsQuery = metadataObjectFieldsQuerySchema.parse(req.query);
         const objectId = normalizeParam(req.params.objectId);
         if (!objectId) {
           throw new Error("Missing object id");
         }
         const result = await service.listObjectFields(
           req.authUserId,
-          workspaceId,
+          fieldsQuery.workspaceId,
           objectId,
-          pagination.page,
-          pagination.limit,
+          {
+            page: fieldsQuery.page,
+            limit: fieldsQuery.limit,
+            search: fieldsQuery.search,
+            dataType: fieldsQuery.dataType,
+          },
         );
         sendSuccess(res, result, { message: "Salesforce field metadata retrieved" });
       } catch (error) {
@@ -162,6 +167,57 @@ export function createMetadataController(
         const query = metadataRelationshipsQuerySchema.parse(req.query);
         const result = await service.listRelationships(req.authUserId, query);
         sendSuccess(res, result, { message: "Salesforce relationship metadata retrieved" });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    listValidationRules: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId) {
+          throw new Error("Missing auth user");
+        }
+        const query = metadataObjectArtifactsQuerySchema.parse(req.query);
+        const result = await service.listValidationRules(req.authUserId, query);
+        sendSuccess(res, result, { message: "Validation rule metadata retrieved" });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    listRecordTypes: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId) {
+          throw new Error("Missing auth user");
+        }
+        const query = metadataObjectArtifactsQuerySchema.parse(req.query);
+        const result = await service.listRecordTypes(req.authUserId, query);
+        sendSuccess(res, result, { message: "Record type metadata retrieved" });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    listPageLayouts: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId) {
+          throw new Error("Missing auth user");
+        }
+        const query = metadataObjectArtifactsQuerySchema.parse(req.query);
+        const result = await service.listPageLayouts(req.authUserId, query);
+        sendSuccess(res, result, { message: "Page layout metadata retrieved" });
       } catch (error) {
         next(error);
       }

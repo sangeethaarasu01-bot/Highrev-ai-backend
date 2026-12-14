@@ -48,7 +48,7 @@ const salesforceFlowConnectionMetadataSchema = new Schema(
       required: true,
       index: true,
     },
-    salesforceFlowId: { type: String, required: true, maxlength: 32 },
+    salesforceFlowId: { type: String, required: true, maxlength: 255 },
     sourceDeveloperName: { type: String, required: true, maxlength: 255 },
     targetDeveloperName: { type: String, required: true, maxlength: 255 },
     connectorType: { type: String, required: true, maxlength: 64 },

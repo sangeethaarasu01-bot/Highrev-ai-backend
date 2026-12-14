@@ -1,23 +1,37 @@
 import type { NextFunction, Request, Response } from "express";
 import { sendSuccess } from "../../utils/api-response.js";
 import {
+  acceptPendingInvitationSchema,
   createInvitationSchema,
   createWorkspaceSchema,
   invitationIdParamSchema,
+  invitationPreviewQuerySchema,
   invitationTokenSchema,
+  registerFromInvitationSchema,
   memberUserIdParamSchema,
+  transferOwnershipSchema,
   updateMemberRoleSchema,
   updateWorkspaceSchema,
   workspaceIdParamSchema,
 } from "./workspace.validation.js";
 import {
   acceptWorkspaceInvitation,
+  acceptWorkspaceInvitationById,
   createWorkspaceInvitation,
   declineWorkspaceInvitation,
+  getWorkspaceInvitationPreview,
+  listMyPendingWorkspaceInvitations,
   listWorkspaceInvitations,
-  revokeWorkspaceInvitation,
+  registerAccountFromInvitation,
+  resendWorkspaceInvitation,
+  removeWorkspaceInvitation,
 } from "./workspace-invitation.service.js";
-import { updateWorkspaceMemberRole } from "./workspace-member.service.js";
+import { getEnv } from "../../config/env.js";
+import {
+  removeWorkspaceMember,
+  transferWorkspaceOwnership,
+  updateWorkspaceMemberRole,
+} from "./workspace-member.service.js";
 import {
   createWorkspaceForUser,
   getWorkspaceForMember,
@@ -225,13 +239,71 @@ export function createWorkspaceController() {
           ? rawInvitationId[0]
           : rawInvitationId;
         invitationIdParamSchema.parse({ invitationId });
-        const invitation = await revokeWorkspaceInvitation(
+        await removeWorkspaceInvitation(
           req.authUserId,
           workspaceId,
           invitationId!,
         );
-        sendSuccess(res, { invitation }, {
-          message: "Workspace invitation revoked",
+        sendSuccess(res, {}, {
+          message: "Invitation removed",
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    previewInvitation: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        const query = invitationPreviewQuerySchema.parse(req.query);
+        const preview = await getWorkspaceInvitationPreview(query.token);
+        sendSuccess(res, { preview }, {
+          message: "Workspace invitation preview retrieved",
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    registerFromInvitation: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        const payload = registerFromInvitationSchema.parse(req.body);
+        const env = getEnv();
+        const result = await registerAccountFromInvitation(
+          { token: payload.token, password: payload.password },
+          res,
+          env,
+        );
+        sendSuccess(res, result, {
+          message: "Account created successfully",
+          status: 201,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    listMyPendingInvitations: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId || !req.authUser) {
+          throw new Error("Missing auth user");
+        }
+        const invitations = await listMyPendingWorkspaceInvitations(
+          req.authUser.email,
+        );
+        sendSuccess(res, { invitations }, {
+          message: "Pending workspace invitations retrieved",
         });
       } catch (error) {
         next(error);
@@ -252,6 +324,29 @@ export function createWorkspaceController() {
           req.authUserId,
           req.authUser.email,
           payload.token,
+        );
+        sendSuccess(res, result, {
+          message: "Workspace invitation accepted",
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    acceptPendingInvitation: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId || !req.authUser) {
+          throw new Error("Missing auth user");
+        }
+        const payload = acceptPendingInvitationSchema.parse(req.body);
+        const result = await acceptWorkspaceInvitationById(
+          req.authUserId,
+          req.authUser.email,
+          payload.invitationId,
         );
         sendSuccess(res, result, {
           message: "Workspace invitation accepted",
@@ -309,6 +404,78 @@ export function createWorkspaceController() {
         sendSuccess(res, { member }, {
           message: "Workspace member role updated",
         });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    removeMember: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId) {
+          throw new Error("Missing auth user");
+        }
+        const workspaceId = readWorkspaceId(req);
+        const rawMemberUserId = req.params.memberUserId;
+        const memberUserId = Array.isArray(rawMemberUserId)
+          ? rawMemberUserId[0]
+          : rawMemberUserId;
+        memberUserIdParamSchema.parse({ memberUserId });
+        await removeWorkspaceMember(req.authUserId, workspaceId, memberUserId!);
+        sendSuccess(res, {}, { message: "Workspace member removed" });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    transferOwnership: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId) {
+          throw new Error("Missing auth user");
+        }
+        const workspaceId = readWorkspaceId(req);
+        const payload = transferOwnershipSchema.parse(req.body);
+        const result = await transferWorkspaceOwnership(
+          req.authUserId,
+          workspaceId,
+          payload.newOwnerUserId,
+        );
+        sendSuccess(res, result, {
+          message: "Workspace ownership transferred",
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+
+    resendInvitation: async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        if (!req.authUserId) {
+          throw new Error("Missing auth user");
+        }
+        const workspaceId = readWorkspaceId(req);
+        const rawInvitationId = req.params.invitationId;
+        const invitationId = Array.isArray(rawInvitationId)
+          ? rawInvitationId[0]
+          : rawInvitationId;
+        invitationIdParamSchema.parse({ invitationId });
+        const result = await resendWorkspaceInvitation(
+          req.authUserId,
+          workspaceId,
+          invitationId!,
+        );
+        sendSuccess(res, result, { message: "Invitation resent" });
       } catch (error) {
         next(error);
       }

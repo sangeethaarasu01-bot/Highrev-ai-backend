@@ -31,6 +31,14 @@ export function createWorkspaceRouter(env: Env): Router {
     createRequireWorkspaceRole("owner"),
   ];
 
+  router.get("/invitations/preview", controller.previewInvitation);
+  router.post("/invitations/register", controller.registerFromInvitation);
+  router.get("/invitations/mine", requireAuth, controller.listMyPendingInvitations);
+  router.post(
+    "/invitations/accept-pending",
+    requireAuth,
+    controller.acceptPendingInvitation,
+  );
   router.post("/invitations/accept", requireAuth, controller.acceptInvitation);
   router.post("/invitations/decline", requireAuth, controller.declineInvitation);
   router.post("/", requireAuth, controller.create);
@@ -47,6 +55,21 @@ export function createWorkspaceRouter(env: Env): Router {
     "/:workspaceId/members/:memberUserId",
     ...adminAccess,
     controller.updateMemberRole,
+  );
+  router.delete(
+    "/:workspaceId/members/:memberUserId",
+    ...memberAccess,
+    controller.removeMember,
+  );
+  router.post(
+    "/:workspaceId/transfer-ownership",
+    ...ownerAccess,
+    controller.transferOwnership,
+  );
+  router.post(
+    "/:workspaceId/invitations/:invitationId/resend",
+    ...adminAccess,
+    controller.resendInvitation,
   );
   router.patch("/:workspaceId", ...adminAccess, controller.update);
   router.delete("/:workspaceId", ...ownerAccess, controller.delete);

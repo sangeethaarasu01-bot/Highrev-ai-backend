@@ -57,6 +57,18 @@ export async function revokeSessionByToken(token: string): Promise<void> {
   await Session.deleteOne({ tokenHash });
 }
 
+export async function revokeAllSessionsForUser(
+  userId: string,
+  exceptToken?: string,
+): Promise<void> {
+  const exceptHash = exceptToken ? hashSessionToken(exceptToken) : undefined;
+  const filter: Record<string, unknown> = { userId };
+  if (exceptHash) {
+    filter.tokenHash = { $ne: exceptHash };
+  }
+  await Session.deleteMany(filter);
+}
+
 export async function findUserIdBySessionToken(
   token: string,
 ): Promise<string | null> {

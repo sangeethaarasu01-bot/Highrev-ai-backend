@@ -6,6 +6,7 @@ export function createMetadataJobRouter(input: {
   apexMetadataRunner: MetadataExtractionJobRunner;
   flowMetadataRunner: MetadataExtractionJobRunner;
   securityMetadataRunner: MetadataExtractionJobRunner;
+  lwcMetadataRunner: MetadataExtractionJobRunner;
 }): MetadataExtractionJobRunner {
   return {
     async run(jobId: string) {
@@ -26,6 +27,11 @@ export function createMetadataJobRouter(input: {
 
       if (job.jobType === "security_metadata") {
         await input.securityMetadataRunner.run(jobId);
+        return;
+      }
+
+      if (job.jobType === "lwc_metadata") {
+        await input.lwcMetadataRunner.run(jobId);
         return;
       }
 

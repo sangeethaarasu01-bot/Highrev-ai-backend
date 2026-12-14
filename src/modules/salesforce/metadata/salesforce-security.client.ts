@@ -12,6 +12,7 @@ import type {
   ToolingSetupEntityAccessRecord,
 } from "./salesforce-security.types.js";
 import { TOOLING_SYSTEM_PERMISSION_FIELDS } from "./security-metadata-parser.js";
+import { readSalesforceErrorMessage } from "./salesforce-api-errors.js";
 
 const PERMISSION_SET_FIELDS = [
   "Id",
@@ -29,7 +30,7 @@ const PERMISSION_SET_FIELDS = [
 
 const PERMISSION_SET_SOQL = `SELECT ${PERMISSION_SET_FIELDS} FROM PermissionSet`;
 const PERMISSION_SET_GROUP_SOQL =
-  "SELECT Id,DeveloperName,MasterLabel,Description,NamespacePrefix,Status,MutingPermissionSetId,MutingPermissionSet.DeveloperName FROM PermissionSetGroup";
+  "SELECT Id,DeveloperName,MasterLabel,Description,NamespacePrefix,Status FROM PermissionSetGroup";
 const PERMISSION_SET_GROUP_COMPONENT_SOQL =
   "SELECT Id,PermissionSetGroupId,PermissionSetId,PermissionSet.Name,PermissionSet.NamespacePrefix FROM PermissionSetGroupComponent";
 const OBJECT_PERMISSION_SOQL =
@@ -55,11 +56,17 @@ export function createSalesforceSecurityClient(input: {
   accessToken: string;
   apiVersion: string;
   maxAttempts?: number;
+  permissionSetSoql?: string;
+  permissionSetGroupSoql?: string;
 }): SalesforceSecurityClient {
+  const permissionSetSoql = input.permissionSetSoql ?? PERMISSION_SET_SOQL;
+  const permissionSetGroupSoql =
+    input.permissionSetGroupSoql ?? PERMISSION_SET_GROUP_SOQL;
   const baseDataUrl = `${input.instanceUrl.replace(/\/$/, "")}/services/data/v${input.apiVersion}`;
-  const toolingQueryBase = `${baseDataUrl}/tooling/query`;
-  const listMetadataUrl = `${baseDataUrl}/metadata/v${input.apiVersion}`;
-  const readMetadataUrl = `${listMetadataUrl}/readMetadata`;
+  /** Standard REST SOQL — required for ObjectPermissions, FieldPermissions, SetupEntityAccess, etc. */
+  const restQueryBase = `${baseDataUrl}/query`;
+  const listMetadataUrl = `${baseDataUrl}/metadata/`;
+  const readMetadataUrl = `${baseDataUrl}/metadata/readMetadata`;
 
   async function requestJson<T>(
     url: string,
@@ -79,14 +86,13 @@ export function createSalesforceSecurityClient(input: {
           | T
           | { message?: string };
         if (!response.ok) {
-          const message =
-            typeof payload === "object" &&
-            payload &&
-            "message" in payload &&
-            typeof payload.message === "string"
-              ? payload.message
-              : `Salesforce security API request failed (${response.status})`;
-          throw new AppError(message, response.status);
+          throw new AppError(
+            readSalesforceErrorMessage(
+              payload,
+              `Salesforce security API request failed (${response.status})`,
+            ),
+            response.status,
+          );
         }
         return payload as T;
       },
@@ -94,7 +100,7 @@ export function createSalesforceSecurityClient(input: {
     );
   }
 
-  async function collectTooling<T>(initialUrl: string): Promise<T[]> {
+  async function collectSoql<T>(initialUrl: string): Promise<T[]> {
     const records: T[] = [];
     let url: string | undefined = initialUrl;
     while (url) {
@@ -112,33 +118,33 @@ export function createSalesforceSecurityClient(input: {
 
   return {
     async queryAllPermissionSets() {
-      const initial = `${toolingQueryBase}?q=${encodeURIComponent(PERMISSION_SET_SOQL)}`;
-      return collectTooling<ToolingPermissionSetRecord>(initial);
+      const initial = `${restQueryBase}?q=${encodeURIComponent(permissionSetSoql)}`;
+      return collectSoql<ToolingPermissionSetRecord>(initial);
     },
 
     async queryAllPermissionSetGroups() {
-      const initial = `${toolingQueryBase}?q=${encodeURIComponent(PERMISSION_SET_GROUP_SOQL)}`;
-      return collectTooling<ToolingPermissionSetGroupRecord>(initial);
+      const initial = `${restQueryBase}?q=${encodeURIComponent(permissionSetGroupSoql)}`;
+      return collectSoql<ToolingPermissionSetGroupRecord>(initial);
     },
 
     async queryAllPermissionSetGroupComponents() {
-      const initial = `${toolingQueryBase}?q=${encodeURIComponent(PERMISSION_SET_GROUP_COMPONENT_SOQL)}`;
-      return collectTooling<ToolingPermissionSetGroupComponentRecord>(initial);
+      const initial = `${restQueryBase}?q=${encodeURIComponent(PERMISSION_SET_GROUP_COMPONENT_SOQL)}`;
+      return collectSoql<ToolingPermissionSetGroupComponentRecord>(initial);
     },
 
     async queryAllObjectPermissions() {
-      const initial = `${toolingQueryBase}?q=${encodeURIComponent(OBJECT_PERMISSION_SOQL)}`;
-      return collectTooling<ToolingObjectPermissionRecord>(initial);
+      const initial = `${restQueryBase}?q=${encodeURIComponent(OBJECT_PERMISSION_SOQL)}`;
+      return collectSoql<ToolingObjectPermissionRecord>(initial);
     },
 
     async queryAllFieldPermissions() {
-      const initial = `${toolingQueryBase}?q=${encodeURIComponent(FIELD_PERMISSION_SOQL)}`;
-      return collectTooling<ToolingFieldPermissionRecord>(initial);
+      const initial = `${restQueryBase}?q=${encodeURIComponent(FIELD_PERMISSION_SOQL)}`;
+      return collectSoql<ToolingFieldPermissionRecord>(initial);
     },
 
     async queryAllSetupEntityAccess() {
-      const initial = `${toolingQueryBase}?q=${encodeURIComponent(SETUP_ENTITY_ACCESS_SOQL)}`;
-      return collectTooling<ToolingSetupEntityAccessRecord>(initial);
+      const initial = `${restQueryBase}?q=${encodeURIComponent(SETUP_ENTITY_ACCESS_SOQL)}`;
+      return collectSoql<ToolingSetupEntityAccessRecord>(initial);
     },
 
     async listMetadata(types) {

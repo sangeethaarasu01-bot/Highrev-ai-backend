@@ -16,6 +16,7 @@ import {
   revokeSessionByToken,
   setSessionCookie,
 } from "./session.service.js";
+import { issueSignupVerificationEmail } from "./account.service.js";
 
 export type WorkspaceMembershipSummary = {
   workspaceId: string;
@@ -57,6 +58,28 @@ export async function registerUser(
   });
 
   return toPublicUser(user);
+}
+
+export async function registerUserWithVerification(
+  input: RegisterInput,
+  env: Env,
+  options?: { nextPath?: string | null },
+): Promise<{ user: PublicUser; verificationToken?: string }> {
+  const user = await registerUser(input);
+  const dbUser = await User.findById(user.id);
+  if (!dbUser) {
+    throw new AppError("Unable to complete registration", 500);
+  }
+  const emailResult = await issueSignupVerificationEmail(
+    {
+      _id: dbUser._id,
+      email: dbUser.email,
+      fullName: dbUser.fullName,
+    },
+    env,
+    options,
+  );
+  return { user, verificationToken: emailResult.token };
 }
 
 export async function loginUser(

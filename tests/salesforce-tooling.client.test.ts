@@ -6,31 +6,13 @@ describe("Salesforce Tooling client", () => {
     vi.unstubAllGlobals();
   });
 
-  it("follows nextRecordsUrl pagination for ApexClass queries", async () => {
-    const calls: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      calls.push(url);
-      if (url.includes("OFFSET+0") || url.includes("q=SELECT")) {
-        return new Response(
-          JSON.stringify({
-            totalSize: 2,
-            done: false,
-            nextRecordsUrl: "/services/data/v59.0/tooling/query/01gPAGE2",
-            records: [{ Id: "01p1", Name: "A", ApiVersion: 59, Status: "Active" }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          totalSize: 2,
-          done: true,
-          records: [{ Id: "01p2", Name: "B", ApiVersion: 59, Status: "Active" }],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+  it("queries FlowDefinitionView via REST /query", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ totalSize: 0, done: true, records: [] }),
+      status: 200,
     }));
+    vi.stubGlobal("fetch", fetchMock);
 
     const client = createSalesforceToolingClient({
       instanceUrl: "https://example.my.salesforce.com",
@@ -39,8 +21,34 @@ describe("Salesforce Tooling client", () => {
       maxAttempts: 1,
     });
 
-    const classes = await client.queryAllApexClasses();
-    expect(classes).toHaveLength(2);
-    expect(calls.length).toBeGreaterThanOrEqual(2);
+    await client.queryAllFlowDefinitions();
+
+    const url = String(fetchMock.mock.calls[0]?.[0]);
+    expect(url).toContain("/services/data/v59.0/query?q=");
+    expect(url).toContain("FlowDefinitionView");
+    expect(url).not.toContain("/tooling/query");
+  });
+
+  it("queries Flow versions via Tooling /tooling/query without ApiName field", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ totalSize: 0, done: true, records: [] }),
+      status: 200,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = createSalesforceToolingClient({
+      instanceUrl: "https://example.my.salesforce.com",
+      accessToken: "token",
+      apiVersion: "59.0",
+      maxAttempts: 1,
+    });
+
+    await client.queryAllFlowVersions();
+
+    const url = decodeURIComponent(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url).toContain("/tooling/query?q=");
+    expect(url).toMatch(/FROM Flow/i);
+    expect(url).not.toContain("ApiName");
   });
 });

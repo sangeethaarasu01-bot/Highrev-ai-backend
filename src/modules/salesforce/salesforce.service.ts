@@ -21,6 +21,8 @@ import {
 import { generateSalesforcePkcePair } from "./salesforce-pkce.js";
 import { toPublicSalesforceConnection } from "./salesforce.mapper.js";
 import type { PublicSalesforceConnection } from "./salesforce.types.js";
+import { assertCanAddSalesforceConnection } from "./salesforce-connection-limit.js";
+import { runInTransaction } from "../../database/transactions.js";
 
 export type SalesforceServiceDeps = {
   env: Env;
@@ -111,6 +113,7 @@ export function createSalesforceService(deps: SalesforceServiceDeps) {
     assertSalesforceOAuthCredentialsConfigured();
     assertSalesforceOAuthScopesConfigured();
     await assertActiveWorkspaceMembership(userId, workspaceId);
+    await assertCanAddSalesforceConnection(workspaceId, undefined, env);
 
     const instanceUrl = metadata?.instanceUrl?.trim();
     const connectionName = metadata?.connectionName?.trim();
@@ -229,36 +232,52 @@ export function createSalesforceService(deps: SalesforceServiceDeps) {
     const tokenExpiresAt = resolveTokenExpiry(tokenResponse.issued_at);
     const now = new Date();
 
-    const connection = await SalesforceConnection.findOneAndUpdate(
-      {
-        workspaceId: oauthState.workspaceId,
-        salesforceOrgId: identity.organization_id,
-      },
-      {
-        $set: {
-          workspaceId: oauthState.workspaceId,
-          connectedBy: oauthState.userId,
-          salesforceOrgId: identity.organization_id,
-          salesforceUserId: identity.user_id,
-          organizationName,
-          connectionLabel: oauthState.connectionName || organizationName,
-          username: identity.username,
-          email: identity.email,
-          instanceUrl: tokenResponse.instance_url,
-          accessTokenEncrypted: encryptToken(tokenResponse.access_token),
-          refreshTokenEncrypted: tokenResponse.refresh_token
-            ? encryptToken(tokenResponse.refresh_token)
-            : undefined,
-          tokenExpiresAt,
-          connectionStatus: "active",
-          environment: oauthState.environment,
-          lastConnectedAt: now,
-          lastValidatedAt: now,
+    const workspaceId = oauthState.workspaceId;
+    const salesforceOrgId = identity.organization_id;
+
+    const connection = await runInTransaction(async (session) => {
+      await assertCanAddSalesforceConnection(
+        workspaceId.toString(),
+        salesforceOrgId,
+        env,
+      );
+
+      return SalesforceConnection.findOneAndUpdate(
+        {
+          workspaceId,
+          salesforceOrgId,
         },
-        $unset: { statusMessage: "", disconnectedAt: "" },
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    );
+        {
+          $set: {
+            workspaceId,
+            connectedBy: oauthState.userId,
+            salesforceOrgId,
+            salesforceUserId: identity.user_id,
+            organizationName,
+            connectionLabel: oauthState.connectionName || organizationName,
+            username: identity.username,
+            email: identity.email,
+            instanceUrl: tokenResponse.instance_url,
+            accessTokenEncrypted: encryptToken(tokenResponse.access_token),
+            refreshTokenEncrypted: tokenResponse.refresh_token
+              ? encryptToken(tokenResponse.refresh_token)
+              : undefined,
+            tokenExpiresAt,
+            connectionStatus: "active",
+            environment: oauthState.environment,
+            lastConnectedAt: now,
+            lastValidatedAt: now,
+          },
+          $unset: { statusMessage: "", disconnectedAt: "" },
+        },
+        {
+          upsert: true,
+          new: true,
+          setDefaultsOnInsert: true,
+          session,
+        },
+      );
+    });
 
     if (!connection) {
       throw new AppError("Failed to persist Salesforce connection", 500);
@@ -268,9 +287,9 @@ export function createSalesforceService(deps: SalesforceServiceDeps) {
     await oauthState.save();
 
     const userId = oauthState.userId.toString();
-    const workspaceId = oauthState.workspaceId.toString();
+    const workspaceIdStr = oauthState.workspaceId.toString();
 
-    audit("salesforce.connect.completed", userId, workspaceId, connection._id.toString(), {
+    audit("salesforce.connect.completed", userId, workspaceIdStr, connection._id.toString(), {
       salesforceOrgId: identity.organization_id,
       environment: oauthState.environment,
     });
@@ -278,7 +297,7 @@ export function createSalesforceService(deps: SalesforceServiceDeps) {
     const redirectUrl = new URL(env.SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL);
     redirectUrl.searchParams.set("status", "success");
     redirectUrl.searchParams.set("connectionId", connection._id.toString());
-    redirectUrl.searchParams.set("workspaceId", workspaceId);
+    redirectUrl.searchParams.set("workspaceId", workspaceIdStr);
 
     return {
       connection: toPublicSalesforceConnection(connection),

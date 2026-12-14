@@ -45,11 +45,16 @@ describe("Salesforce Flow metadata extraction", () => {
   });
 
   async function registerLoginCreateWorkspace(agent: request.SuperAgentTest) {
-    await withOrigin(agent.post("/api/auth/register")).send({
+    const registered = await withOrigin(agent.post("/api/auth/register")).send({
       fullName: "Flow User",
       email: "flow@highrev.test",
       password: "Str0ngPass!",
     });
+    if (registered.body.data?.verificationToken) {
+      await withOrigin(agent.post("/api/auth/verify-email")).send({
+        token: registered.body.data.verificationToken,
+      });
+    }
     await withOrigin(agent.post("/api/auth/login")).send({
       email: "flow@highrev.test",
       password: "Str0ngPass!",
@@ -94,6 +99,48 @@ describe("Salesforce Flow metadata extraction", () => {
         createMockSalesforceToolingClient(sharedToolingState),
     });
   }
+
+  it("persists more than twenty flow definition headers without treating missing versions as failures", async () => {
+    const manyDefinitions = Array.from({ length: 25 }, (_, index) => ({
+      DurableId: `BulkPkg__Flow_${index}`,
+      ApiName: `Flow_${index}`,
+      NamespacePrefix: "BulkPkg",
+      Label: `Bulk Flow ${index}`,
+      ProcessType: "AutoLaunchedFlow",
+      IsActive: true,
+    }));
+    const manyEntities = manyDefinitions.map((definition, index) => ({
+      Id: `300BULKENTITY${String(index).padStart(4, "0")}`,
+      DeveloperName: definition.ApiName,
+      NamespacePrefix: definition.NamespacePrefix ?? null,
+    }));
+    const app = createFlowApp({
+      flowDefinitions: manyDefinitions,
+      flowDefinitionEntities: manyEntities,
+      flowVersions: [],
+    });
+    const agent = request.agent(app);
+    const workspaceId = await registerLoginCreateWorkspace(agent);
+    const me = await agent.get("/api/auth/me");
+    const connection = await createConnection(workspaceId, me.body.data.user.id);
+
+    const extract = await withOrigin(
+      agent.post("/api/salesforce/metadata/flows/extract").query({ workspaceId }),
+    ).send({
+      workspaceId,
+      salesforceConnectionId: connection._id.toString(),
+    });
+    const job = await waitForJob(agent, workspaceId, extract.body.data.job.id, "completed");
+
+    expect(job.flowCount).toBe(25);
+    expect(job.flowVersionCount).toBe(0);
+    expect(job.failedComponentCount).toBe(0);
+
+    const snapshot = await SalesforceMetadataSnapshot.findById(job.snapshotId);
+    expect(snapshot?.extractionCoverage?.discovered).toBe(25);
+    expect(snapshot?.extractionCoverage?.persisted).toBe(25);
+    expect(snapshot?.extractionCoverage?.unavailable).toBe(25);
+  });
 
   it("extracts Flow definitions, versions, elements, and connections", async () => {
     const app = createFlowApp();

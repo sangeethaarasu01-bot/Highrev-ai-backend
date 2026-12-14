@@ -7,12 +7,18 @@ import { SalesforceMetadataSnapshot } from "./models/salesforce-metadata-snapsho
 import { SalesforceObjectMetadata } from "./models/salesforce-object-metadata.model.js";
 import { SalesforceFieldMetadata } from "./models/salesforce-field-metadata.model.js";
 import { SalesforceRelationshipMetadata } from "./models/salesforce-relationship-metadata.model.js";
+import { SalesforceValidationRuleMetadata } from "./models/salesforce-validation-rule-metadata.model.js";
+import { SalesforceRecordTypeMetadata } from "./models/salesforce-record-type-metadata.model.js";
+import { SalesforcePageLayoutMetadata } from "./models/salesforce-page-layout-metadata.model.js";
 import {
   toPublicExtractionJob,
   toPublicFieldMetadata,
   toPublicObjectMetadata,
+  toPublicPageLayoutMetadata,
+  toPublicRecordTypeMetadata,
   toPublicRelationshipMetadata,
   toPublicSnapshot,
+  toPublicValidationRuleMetadata,
 } from "./metadata.mapper.js";
 import type { MetadataExtractionQueue } from "./metadata-queue.js";
 
@@ -22,6 +28,17 @@ export type MetadataExtractionServiceDeps = {
 
 function parsePagination(page: number, limit: number) {
   return { skip: (page - 1) * limit, limit };
+}
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function labelOrApiNameSearchCondition(search: string) {
+  const regex = new RegExp(escapeRegexLiteral(search.trim()), "i");
+  return {
+    $or: [{ apiName: regex }, { label: regex }],
+  };
 }
 
 export function createMetadataExtractionService(deps: MetadataExtractionServiceDeps) {
@@ -184,6 +201,7 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
       salesforceConnectionId?: string;
       custom?: boolean;
       apiName?: string;
+      search?: string;
       page: number;
       limit: number;
     },
@@ -202,7 +220,9 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
     if (query.custom !== undefined) {
       filter.custom = query.custom;
     }
-    if (query.apiName) {
+    if (query.search) {
+      Object.assign(filter, labelOrApiNameSearchCondition(query.search));
+    } else if (query.apiName) {
       filter.apiName = query.apiName;
     }
 
@@ -241,8 +261,12 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
     userId: string,
     workspaceId: string,
     objectId: string,
-    page: number,
-    limit: number,
+    query: {
+      page: number;
+      limit: number;
+      search?: string;
+      dataType?: string;
+    },
   ) {
     await assertActiveWorkspaceMembership(userId, workspaceId);
     const object = await SalesforceObjectMetadata.findOne({
@@ -253,12 +277,18 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
       throw new AppError("Salesforce object metadata not found", 404);
     }
 
-    const { skip } = parsePagination(page, limit);
-    const filter = {
+    const { skip, limit } = parsePagination(query.page, query.limit);
+    const filter: FilterQuery<typeof SalesforceFieldMetadata> = {
       workspaceId,
       snapshotId: object.snapshotId,
       objectApiName: object.apiName,
     };
+    if (query.search) {
+      Object.assign(filter, labelOrApiNameSearchCondition(query.search));
+    }
+    if (query.dataType) {
+      filter.dataType = query.dataType;
+    }
 
     const [fields, total] = await Promise.all([
       SalesforceFieldMetadata.find(filter).sort({ apiName: 1 }).skip(skip).limit(limit),
@@ -269,7 +299,7 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
       object: toPublicObjectMetadata(object),
       fields: fields.map(toPublicFieldMetadata),
       pagination: {
-        page,
+        page: query.page,
         limit,
         total,
         totalPages: Math.ceil(total / limit),
@@ -326,6 +356,147 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
     };
   }
 
+  async function listValidationRules(
+    userId: string,
+    query: {
+      workspaceId: string;
+      snapshotId?: string;
+      salesforceConnectionId?: string;
+      objectApiName?: string;
+      apiName?: string;
+      page: number;
+      limit: number;
+    },
+  ) {
+    await assertActiveWorkspaceMembership(userId, query.workspaceId);
+    const { skip, limit } = parsePagination(query.page, query.limit);
+    const filter: FilterQuery<typeof SalesforceValidationRuleMetadata> = {
+      workspaceId: query.workspaceId,
+    };
+    if (query.snapshotId) {
+      filter.snapshotId = query.snapshotId as unknown as Types.ObjectId;
+    }
+    if (query.salesforceConnectionId) {
+      filter.salesforceConnectionId = query.salesforceConnectionId;
+    }
+    if (query.objectApiName) {
+      filter.objectApiName = query.objectApiName;
+    }
+    if (query.apiName) {
+      filter.apiName = new RegExp(query.apiName, "i");
+    }
+    const [records, total] = await Promise.all([
+      SalesforceValidationRuleMetadata.find(filter)
+        .sort({ objectApiName: 1, apiName: 1 })
+        .skip(skip)
+        .limit(limit),
+      SalesforceValidationRuleMetadata.countDocuments(filter),
+    ]);
+    return {
+      validationRules: records.map(toPublicValidationRuleMetadata),
+      pagination: {
+        page: query.page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async function listRecordTypes(
+    userId: string,
+    query: {
+      workspaceId: string;
+      snapshotId?: string;
+      salesforceConnectionId?: string;
+      objectApiName?: string;
+      apiName?: string;
+      page: number;
+      limit: number;
+    },
+  ) {
+    await assertActiveWorkspaceMembership(userId, query.workspaceId);
+    const { skip, limit } = parsePagination(query.page, query.limit);
+    const filter: FilterQuery<typeof SalesforceRecordTypeMetadata> = {
+      workspaceId: query.workspaceId,
+    };
+    if (query.snapshotId) {
+      filter.snapshotId = query.snapshotId as unknown as Types.ObjectId;
+    }
+    if (query.salesforceConnectionId) {
+      filter.salesforceConnectionId = query.salesforceConnectionId;
+    }
+    if (query.objectApiName) {
+      filter.objectApiName = query.objectApiName;
+    }
+    if (query.apiName) {
+      filter.apiName = new RegExp(query.apiName, "i");
+    }
+    const [records, total] = await Promise.all([
+      SalesforceRecordTypeMetadata.find(filter)
+        .sort({ objectApiName: 1, apiName: 1 })
+        .skip(skip)
+        .limit(limit),
+      SalesforceRecordTypeMetadata.countDocuments(filter),
+    ]);
+    return {
+      recordTypes: records.map(toPublicRecordTypeMetadata),
+      pagination: {
+        page: query.page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async function listPageLayouts(
+    userId: string,
+    query: {
+      workspaceId: string;
+      snapshotId?: string;
+      salesforceConnectionId?: string;
+      objectApiName?: string;
+      apiName?: string;
+      page: number;
+      limit: number;
+    },
+  ) {
+    await assertActiveWorkspaceMembership(userId, query.workspaceId);
+    const { skip, limit } = parsePagination(query.page, query.limit);
+    const filter: FilterQuery<typeof SalesforcePageLayoutMetadata> = {
+      workspaceId: query.workspaceId,
+    };
+    if (query.snapshotId) {
+      filter.snapshotId = query.snapshotId as unknown as Types.ObjectId;
+    }
+    if (query.salesforceConnectionId) {
+      filter.salesforceConnectionId = query.salesforceConnectionId;
+    }
+    if (query.objectApiName) {
+      filter.objectApiName = query.objectApiName;
+    }
+    if (query.apiName) {
+      filter.apiName = new RegExp(query.apiName, "i");
+    }
+    const [records, total] = await Promise.all([
+      SalesforcePageLayoutMetadata.find(filter)
+        .sort({ objectApiName: 1, apiName: 1 })
+        .skip(skip)
+        .limit(limit),
+      SalesforcePageLayoutMetadata.countDocuments(filter),
+    ]);
+    return {
+      pageLayouts: records.map(toPublicPageLayoutMetadata),
+      pagination: {
+        page: query.page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
   return {
     startExtraction,
     listJobs,
@@ -335,5 +506,8 @@ export function createMetadataExtractionService(deps: MetadataExtractionServiceD
     getObject,
     listObjectFields,
     listRelationships,
+    listValidationRules,
+    listRecordTypes,
+    listPageLayouts,
   };
 }

@@ -3,6 +3,9 @@ import type { SalesforceMetadataSnapshotDocument } from "./models/salesforce-met
 import type { SalesforceObjectMetadataDocument } from "./models/salesforce-object-metadata.model.js";
 import type { SalesforceFieldMetadataDocument } from "./models/salesforce-field-metadata.model.js";
 import type { SalesforceRelationshipMetadataDocument } from "./models/salesforce-relationship-metadata.model.js";
+import type { SalesforceValidationRuleMetadataDocument } from "./models/salesforce-validation-rule-metadata.model.js";
+import type { SalesforceRecordTypeMetadataDocument } from "./models/salesforce-record-type-metadata.model.js";
+import type { SalesforcePageLayoutMetadataDocument } from "./models/salesforce-page-layout-metadata.model.js";
 
 export function toPublicExtractionJob(job: MetadataExtractionJobDocument) {
   return {
@@ -15,6 +18,9 @@ export function toPublicExtractionJob(job: MetadataExtractionJobDocument) {
     objectCount: job.objectCount,
     fieldCount: job.fieldCount,
     relationshipCount: job.relationshipCount,
+    validationRuleCount: job.validationRuleCount,
+    recordTypeCount: job.recordTypeCount,
+    pageLayoutCount: job.pageLayoutCount,
     jobType: job.jobType,
     apexClassCount: job.apexClassCount,
     apexTriggerCount: job.apexTriggerCount,
@@ -29,6 +35,8 @@ export function toPublicExtractionJob(job: MetadataExtractionJobDocument) {
     grantedFieldPermissionCount: job.grantedFieldPermissionCount,
     systemPermissionCount: job.systemPermissionCount,
     componentAccessCount: job.componentAccessCount,
+    lwcBundleCount: job.lwcBundleCount,
+    lwcResourceCount: job.lwcResourceCount,
     failedComponentCount: job.failedComponentCount,
     snapshotId: job.snapshotId?.toString(),
     errorMessage: job.errorMessage,
@@ -56,6 +64,9 @@ export function toPublicSnapshot(snapshot: SalesforceMetadataSnapshotDocument) {
     objectCount: snapshot.objectCount,
     fieldCount: snapshot.fieldCount,
     relationshipCount: snapshot.relationshipCount,
+    validationRuleCount: snapshot.validationRuleCount,
+    recordTypeCount: snapshot.recordTypeCount,
+    pageLayoutCount: snapshot.pageLayoutCount,
     snapshotKind: snapshot.snapshotKind,
     apexClassCount: snapshot.apexClassCount,
     apexTriggerCount: snapshot.apexTriggerCount,
@@ -70,7 +81,10 @@ export function toPublicSnapshot(snapshot: SalesforceMetadataSnapshotDocument) {
     grantedFieldPermissionCount: snapshot.grantedFieldPermissionCount,
     systemPermissionCount: snapshot.systemPermissionCount,
     componentAccessCount: snapshot.componentAccessCount,
+    lwcBundleCount: snapshot.lwcBundleCount,
+    lwcResourceCount: snapshot.lwcResourceCount,
     failedComponentCount: snapshot.failedComponentCount,
+    extractionCoverage: snapshot.extractionCoverage,
     startedAt: snapshot.startedAt.toISOString(),
     completedAt: snapshot.completedAt?.toISOString(),
     errorSummary: snapshot.errorSummary,
@@ -127,6 +141,64 @@ export function toPublicFieldMetadata(field: SalesforceFieldMetadataDocument) {
     relationshipName: field.relationshipName,
     createdAt: field.createdAt.toISOString(),
     updatedAt: field.updatedAt.toISOString(),
+  };
+}
+
+export function toPublicValidationRuleMetadata(
+  record: SalesforceValidationRuleMetadataDocument,
+) {
+  return {
+    id: record._id.toString(),
+    workspaceId: record.workspaceId.toString(),
+    snapshotId: record.snapshotId.toString(),
+    objectApiName: record.objectApiName,
+    apiName: record.apiName,
+    fullName: record.fullName,
+    active: record.active,
+    description: record.description,
+    errorMessage: record.errorMessage,
+    errorDisplayField: record.errorDisplayField,
+    metadataXmlPreview: record.metadataXmlPreview,
+    extractionStatus: record.extractionStatus,
+    extractionError: record.extractionError,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  };
+}
+
+export function toPublicRecordTypeMetadata(record: SalesforceRecordTypeMetadataDocument) {
+  return {
+    id: record._id.toString(),
+    workspaceId: record.workspaceId.toString(),
+    snapshotId: record.snapshotId.toString(),
+    objectApiName: record.objectApiName,
+    apiName: record.apiName,
+    fullName: record.fullName,
+    label: record.label,
+    active: record.active,
+    description: record.description,
+    metadataXmlPreview: record.metadataXmlPreview,
+    extractionStatus: record.extractionStatus,
+    extractionError: record.extractionError,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  };
+}
+
+export function toPublicPageLayoutMetadata(record: SalesforcePageLayoutMetadataDocument) {
+  return {
+    id: record._id.toString(),
+    workspaceId: record.workspaceId.toString(),
+    snapshotId: record.snapshotId.toString(),
+    objectApiName: record.objectApiName,
+    apiName: record.apiName,
+    fullName: record.fullName,
+    layoutType: record.layoutType,
+    metadataXmlPreview: record.metadataXmlPreview,
+    extractionStatus: record.extractionStatus,
+    extractionError: record.extractionError,
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
   };
 }
 

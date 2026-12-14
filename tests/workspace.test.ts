@@ -4,7 +4,7 @@ import { User } from "../src/modules/users/user.model.js";
 import { Workspace } from "../src/modules/workspaces/workspace.model.js";
 import { WorkspaceMembership } from "../src/modules/memberships/membership.model.js";
 import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js";
-import { createTestApp, withOrigin } from "./helpers.js";
+import { createTestApp, registerAndLogin, withOrigin } from "./helpers.js";
 
 describe("workspace API", () => {
   beforeAll(async () => {
@@ -18,20 +18,6 @@ describe("workspace API", () => {
   beforeEach(async () => {
     await clearDatabase();
   });
-
-  async function registerAndLogin(agent: request.SuperAgentTest, suffix: string) {
-    const payload = {
-      fullName: `User ${suffix}`,
-      email: `user-${suffix}@highrev.test`,
-      password: "Str0ngPass!",
-    };
-    await withOrigin(agent.post("/api/auth/register")).send(payload);
-    await withOrigin(agent.post("/api/auth/login")).send({
-      email: payload.email,
-      password: payload.password,
-    });
-    return payload;
-  }
 
   it("creates a workspace and assigns owner role", async () => {
     const app = createTestApp();

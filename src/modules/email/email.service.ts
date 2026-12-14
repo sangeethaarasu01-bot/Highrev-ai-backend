@@ -2,6 +2,10 @@ import type { Env } from "../../config/env.js";
 import type { Logger } from "pino";
 import { AppError } from "../../middleware/error-handler.js";
 import type { SendEmailInput } from "./email.types.js";
+import {
+  buildWorkspaceInvitationEmail,
+  formatInvitationRoleLabel,
+} from "./workspace-invitation-email.js";
 
 export type EmailServiceDeps = {
   env: Env;
@@ -66,24 +70,53 @@ export function createEmailService(deps: EmailServiceDeps) {
     inviterName: string;
     role: string;
     acceptUrl: string;
+    expiresAt: Date;
   }): Promise<void> {
-    const subject = `You're invited to ${input.workspaceName} on TekziIQ`;
+    const roleLabel = formatInvitationRoleLabel(input.role);
+    const { subject, html, text } = buildWorkspaceInvitationEmail({
+      ...input,
+      roleLabel,
+    });
+    await sendEmail({ to: input.to, subject, html, text });
+  }
+
+  async function sendPasswordResetEmail(input: {
+    to: string;
+    resetUrl: string;
+  }): Promise<void> {
+    const subject = "Reset your TekziIQ password";
     const text = [
-      `${input.inviterName} invited you to join ${input.workspaceName} as ${input.role}.`,
+      "We received a request to reset your password.",
       "",
-      `Accept the invitation: ${input.acceptUrl}`,
+      `Reset your password: ${input.resetUrl}`,
       "",
-      "If you don't have a TekziIQ account yet, register with this email address first, then open the link again.",
+      "If you did not request this, you can ignore this email.",
     ].join("\n");
 
     const html = `
-      <p>Hi,</p>
-      <p><strong>${escapeHtml(input.inviterName)}</strong> invited you to join
-        <strong>${escapeHtml(input.workspaceName)}</strong> on TekziIQ as
-        <strong>${escapeHtml(input.role)}</strong>.</p>
-      <p><a href="${escapeHtml(input.acceptUrl)}">Accept invitation</a></p>
-      <p style="color:#555;font-size:14px;">If you don't have an account yet, sign up with
-        <strong>${escapeHtml(input.to)}</strong>, then open this link again.</p>
+      <p>We received a request to reset your password.</p>
+      <p><a href="${escapeHtml(input.resetUrl)}">Reset your password</a></p>
+      <p style="color:#555;font-size:14px;">If you did not request this, you can ignore this email.</p>
+    `.trim();
+
+    await sendEmail({ to: input.to, subject, html, text });
+  }
+
+  async function sendEmailVerification(input: {
+    to: string;
+    fullName: string;
+    verifyUrl: string;
+  }): Promise<void> {
+    const subject = "Verify your TekziIQ email address";
+    const text = [
+      `Hi ${input.fullName},`,
+      "",
+      `Verify your email: ${input.verifyUrl}`,
+    ].join("\n");
+
+    const html = `
+      <p>Hi ${escapeHtml(input.fullName)},</p>
+      <p><a href="${escapeHtml(input.verifyUrl)}">Verify your email address</a></p>
     `.trim();
 
     await sendEmail({ to: input.to, subject, html, text });
@@ -92,6 +125,8 @@ export function createEmailService(deps: EmailServiceDeps) {
   return {
     sendEmail,
     sendWorkspaceInvitationEmail,
+    sendPasswordResetEmail,
+    sendEmailVerification,
   };
 }
 

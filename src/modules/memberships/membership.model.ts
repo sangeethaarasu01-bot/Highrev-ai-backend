@@ -9,6 +9,8 @@ export type MembershipDocument = HydratedDocument<{
   role: WorkspaceRole;
   status: MembershipStatus;
   joinedAt: Date;
+  removedAt?: Date;
+  removedByUserId?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }>;
@@ -29,6 +31,8 @@ const membershipSchema = new Schema(
       default: "active",
     },
     joinedAt: { type: Date, required: true, default: Date.now },
+    removedAt: { type: Date },
+    removedByUserId: { type: Schema.Types.ObjectId, ref: "User" },
   },
   { timestamps: true },
 );

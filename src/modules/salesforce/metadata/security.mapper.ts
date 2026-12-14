@@ -22,6 +22,10 @@ export function toPublicProfile(record: SalesforceProfileMetadataDocument) {
     userLicense: record.userLicense,
     loginHours: record.loginHours,
     loginIpRanges: record.loginIpRanges,
+    tabVisibilities: record.tabVisibilities,
+    applicationVisibilities: record.applicationVisibilities,
+    apexClassAccesses: record.apexClassAccesses,
+    pageAccesses: record.pageAccesses,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   };

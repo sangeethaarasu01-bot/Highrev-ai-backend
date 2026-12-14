@@ -1,5 +1,6 @@
 import { AppError } from "../../../middleware/error-handler.js";
 import { withExponentialBackoff } from "./retry.js";
+import type { MetadataListItem, MetadataReadRecord } from "./salesforce-security.types.js";
 
 export type MetadataFlowReadRecord = {
   fullName: string;
@@ -9,6 +10,8 @@ export type MetadataFlowReadRecord = {
 };
 
 export type SalesforceMetadataApiClient = {
+  listMetadata(types: string[]): Promise<MetadataListItem[]>;
+  readMetadata(type: string, fullNames: string[]): Promise<MetadataReadRecord[]>;
   readFlowMetadata(fullNames: string[]): Promise<MetadataFlowReadRecord[]>;
 };
 
@@ -18,19 +21,20 @@ export function createSalesforceMetadataApiClient(input: {
   apiVersion: string;
   maxAttempts?: number;
 }): SalesforceMetadataApiClient {
-  const metadataUrl = `${input.instanceUrl.replace(/\/$/, "")}/services/data/v${input.apiVersion}/metadata/v${input.apiVersion}/readMetadata`;
+  const baseDataUrl = `${input.instanceUrl.replace(/\/$/, "")}/services/data/v${input.apiVersion}`;
+  const listMetadataUrl = `${baseDataUrl}/metadata/`;
+  const readMetadataUrl = `${baseDataUrl}/metadata/readMetadata`;
 
-  async function requestRead<T>(body: unknown): Promise<T> {
+  async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     return withExponentialBackoff(
       async () => {
-        const response = await fetch(metadataUrl, {
-          method: "POST",
+        const response = await fetch(url, {
+          ...init,
           headers: {
             Authorization: `Bearer ${input.accessToken}`,
             Accept: "application/json",
-            "Content-Type": "application/json",
+            ...(init?.headers ?? {}),
           },
-          body: JSON.stringify(body),
         });
 
         const payload = (await response.json().catch(() => ({}))) as
@@ -55,15 +59,60 @@ export function createSalesforceMetadataApiClient(input: {
   }
 
   return {
+    async listMetadata(types) {
+      if (types.length === 0) {
+        return [];
+      }
+      const payload = await requestJson<{ result?: MetadataListItem[] } | MetadataListItem[]>(
+        listMetadataUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            queries: types.map((type) => ({ type })),
+          }),
+        },
+      );
+      if (Array.isArray(payload)) {
+        return payload;
+      }
+      return payload.result ?? [];
+    },
+
+    async readMetadata(type, fullNames) {
+      if (fullNames.length === 0) {
+        return [];
+      }
+      const payload = await requestJson<MetadataReadRecord[] | { records?: MetadataReadRecord[] }>(
+        readMetadataUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type, fullNames }),
+        },
+      );
+      if (Array.isArray(payload)) {
+        return payload;
+      }
+      return payload.records ?? [];
+    },
+
     async readFlowMetadata(fullNames) {
       if (fullNames.length === 0) {
         return [];
       }
 
-      const payload = await requestRead<MetadataFlowReadRecord[] | { records?: MetadataFlowReadRecord[] }>({
-        type: "Flow",
-        fullNames,
-      });
+      const payload = await requestJson<MetadataFlowReadRecord[] | { records?: MetadataFlowReadRecord[] }>(
+        readMetadataUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "Flow",
+            fullNames,
+          }),
+        },
+      );
 
       if (Array.isArray(payload)) {
         return payload;

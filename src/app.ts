@@ -23,6 +23,7 @@ import {
 } from "./middleware/csrf-origin.js";
 import {
   createLoginRateLimit,
+  createPasswordResetRateLimit,
   createRegisterRateLimit,
   createSalesforceConnectRateLimit,
 } from "./middleware/rate-limit.js";
@@ -33,6 +34,8 @@ import type { SalesforceToolingClient } from "./modules/salesforce/metadata/sale
 import type { SalesforceMetadataApiClient } from "./modules/salesforce/metadata/salesforce-metadata-api.client.js";
 import type { SalesforceSecurityClient } from "./modules/salesforce/metadata/salesforce-security.client.js";
 import type { SourceCodeStorage } from "./modules/salesforce/metadata/storage/source-code-storage.js";
+import { createOrganizationAnalysisRouter } from "./routes/organization-analysis.routes.js";
+import type { ClaudeClient } from "./modules/organization-analysis/claude.client.js";
 
 export type CreateAppDeps = {
   env: Env;
@@ -57,6 +60,10 @@ export type CreateAppDeps = {
     accessToken: string;
   }) => SalesforceSecurityClient;
   salesforceSourceCodeStorage?: SourceCodeStorage;
+  claudeClientFactory?: (input: {
+    apiKey: string;
+    model: string;
+  }) => ClaudeClient;
 };
 
 export function createApp(deps: CreateAppDeps) {
@@ -91,7 +98,8 @@ export function createApp(deps: CreateAppDeps) {
           callback(null, origin);
           return;
         }
-        callback(new Error("CORS origin not allowed"));
+        // Deny without throwing — origin middleware returns 403 for mutating requests.
+        callback(null, false);
       },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -136,6 +144,7 @@ export function createApp(deps: CreateAppDeps) {
       env,
       registerRateLimit: createRegisterRateLimit(env),
       loginRateLimit: createLoginRateLimit(env),
+      passwordResetRateLimit: createPasswordResetRateLimit(env),
       googleOAuthClient: deps.googleOAuthClient,
     }),
   );
@@ -147,6 +156,14 @@ export function createApp(deps: CreateAppDeps) {
       logger,
       oauthClient: deps.salesforceOAuthClient,
       connectRateLimit: createSalesforceConnectRateLimit(env),
+    }),
+  );
+  app.use(
+    "/api/organization-analysis",
+    createOrganizationAnalysisRouter({
+      env,
+      logger,
+      claudeClientFactory: deps.claudeClientFactory,
     }),
   );
   app.use(

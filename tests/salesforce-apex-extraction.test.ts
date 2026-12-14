@@ -46,11 +46,16 @@ describe("Salesforce Apex metadata extraction", () => {
   });
 
   async function registerLoginCreateWorkspace(agent: request.SuperAgentTest) {
-    await withOrigin(agent.post("/api/auth/register")).send({
+    const registered = await withOrigin(agent.post("/api/auth/register")).send({
       fullName: "Apex User",
       email: "apex@highrev.test",
       password: "Str0ngPass!",
     });
+    if (registered.body.data?.verificationToken) {
+      await withOrigin(agent.post("/api/auth/verify-email")).send({
+        token: registered.body.data.verificationToken,
+      });
+    }
     await withOrigin(agent.post("/api/auth/login")).send({
       email: "apex@highrev.test",
       password: "Str0ngPass!",

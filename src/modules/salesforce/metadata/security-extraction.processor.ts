@@ -14,10 +14,16 @@ import { SalesforceSystemPermissionMetadata } from "./models/salesforce-system-p
 import { SalesforceComponentAccessMetadata } from "./models/salesforce-component-access-metadata.model.js";
 import { withSalesforceJobToken } from "./metadata-token-context.js";
 import type { MetadataExtractionJobRunner } from "./metadata-queue.js";
+import type { SalesforceSecurityClient } from "./salesforce-security.client.js";
+import { createSecurityClientWithFieldDiscovery } from "./salesforce-clients-with-describe.js";
+import { bulkInsertInBatches } from "./mongodb-bulk-insert.js";
 import {
-  createSalesforceSecurityClient,
-  type SalesforceSecurityClient,
-} from "./salesforce-security.client.js";
+  createEmptyExtractionCoverage,
+  recordFailureReason,
+} from "./extraction-coverage.types.js";
+import { resolveSecurityExtractionStatus } from "./extraction-status.logic.js";
+import { chunkArray, decodeMetadataContent } from "./metadata-chunk.js";
+import { logMetadataExtractionAudit } from "./metadata-extraction-audit.js";
 import {
   extractSystemPermissionsFromPermissionSet,
   mapSetupEntityTypeToComponentType,
@@ -32,7 +38,8 @@ export type SecurityExtractionProcessorDeps = {
   createSecurityClient?: (input: {
     instanceUrl: string;
     accessToken: string;
-  }) => SalesforceSecurityClient;
+  }) => SalesforceSecurityClient | Promise<SalesforceSecurityClient>;
+  permissionBulkBatchSize?: number;
 };
 
 type ParentContext = {
@@ -41,18 +48,6 @@ type ParentContext = {
   profileMetadataId?: Types.ObjectId;
   permissionSetMetadataId?: Types.ObjectId;
 };
-
-function decodeMetadataContent(content: string): string {
-  const trimmed = content.trim();
-  if (trimmed.startsWith("<")) {
-    return trimmed;
-  }
-  try {
-    return Buffer.from(trimmed, "base64").toString("utf8");
-  } catch {
-    return trimmed;
-  }
-}
 
 function fieldApiNameFromSalesforceField(field: string, objectApiName: string): string {
   if (field.includes(".")) {
@@ -65,19 +60,24 @@ function fieldApiNameFromSalesforceField(field: string, objectApiName: string): 
   return field;
 }
 
+async function resolveSecurityClient(
+  deps: SecurityExtractionProcessorDeps,
+  connection: { instanceUrl: string; accessToken: string },
+): Promise<SalesforceSecurityClient> {
+  if (deps.createSecurityClient) {
+    return await deps.createSecurityClient(connection);
+  }
+  return createSecurityClientWithFieldDiscovery({
+    instanceUrl: connection.instanceUrl,
+    accessToken: connection.accessToken,
+    apiVersion: deps.env.SALESFORCE_API_VERSION,
+    maxAttempts: deps.env.SALESFORCE_METADATA_MAX_RETRIES,
+  });
+}
+
 export function createSecurityExtractionProcessor(
   deps: SecurityExtractionProcessorDeps,
 ): MetadataExtractionJobRunner {
-  const createSecurity =
-    deps.createSecurityClient ??
-    ((input) =>
-      createSalesforceSecurityClient({
-        instanceUrl: input.instanceUrl,
-        accessToken: input.accessToken,
-        apiVersion: deps.env.SALESFORCE_API_VERSION,
-        maxAttempts: deps.env.SALESFORCE_METADATA_MAX_RETRIES,
-      }));
-
   async function run(jobId: string): Promise<void> {
     const job = await MetadataExtractionJob.findOneAndUpdate(
       {
@@ -129,15 +129,29 @@ export function createSecurityExtractionProcessor(
     let systemPermissionCount = 0;
     let componentAccessCount = 0;
     let failedComponentCount = 0;
+    const coverage = createEmptyExtractionCoverage();
+    const permissionBulkBatchSize = deps.permissionBulkBatchSize ?? 500;
 
     const parentByPermissionSetId = new Map<string, ParentContext>();
+    const readBatchSize = deps.env.SALESFORCE_METADATA_READ_BATCH_SIZE;
+
+    logMetadataExtractionAudit(deps.logger, {
+      action: "metadata.extraction.started",
+      actorId: job.createdBy.toString(),
+      workspaceId: job.workspaceId.toString(),
+      salesforceConnectionId: job.salesforceConnectionId.toString(),
+      jobId: job._id.toString(),
+      jobType: job.jobType,
+      snapshotId: snapshot._id.toString(),
+      result: "processing",
+    });
 
     try {
       const data = await withSalesforceJobToken(
         deps.salesforceService,
         jobId,
         async (connection) => {
-          const client = createSecurity(connection);
+          const client = await resolveSecurityClient(deps, connection);
           const [
             permissionSets,
             groups,
@@ -170,6 +184,7 @@ export function createSecurityExtractionProcessor(
       );
 
       const profileNamesForMetadata: string[] = [];
+      const permissionSetNamesForMetadata: string[] = [];
 
       for (const record of data.permissionSets) {
         try {
@@ -217,6 +232,7 @@ export function createSecurityExtractionProcessor(
               salesforcePermissionSetId: record.Id,
               permissionSetMetadataId: psDoc._id,
             });
+            permissionSetNamesForMetadata.push(record.Name);
           }
 
           const parent = parentByPermissionSetId.get(record.Id);
@@ -247,39 +263,73 @@ export function createSecurityExtractionProcessor(
         }
       }
 
-      if (profileNamesForMetadata.length > 0) {
+      for (const chunk of chunkArray(profileNamesForMetadata, readBatchSize)) {
         try {
           const profileXml = await withSalesforceJobToken(
             deps.salesforceService,
             jobId,
             async (connection) => {
-              const client = createSecurity(connection);
-              return client.readMetadata(
-                "Profile",
-                profileNamesForMetadata.slice(0, 25),
-              );
+              const client = await resolveSecurityClient(deps, connection);
+              return client.readMetadata("Profile", chunk);
             },
           );
 
           for (const item of profileXml) {
-            const profile = await SalesforceProfileMetadata.findOne({
-              snapshotId: snapshot._id,
-              name: item.fullName,
-            });
-            if (!profile) {
-              continue;
+            try {
+              const profile = await SalesforceProfileMetadata.findOne({
+                snapshotId: snapshot._id,
+                name: item.fullName,
+              });
+              if (!profile) {
+                continue;
+              }
+              const parsed = parseProfileMetadataXml(
+                decodeMetadataContent(item.content),
+              );
+              profile.description = profile.description ?? parsed.description;
+              profile.userLicense = profile.userLicense ?? parsed.userLicense;
+              profile.loginHours = parsed.loginHours;
+              profile.loginIpRanges = parsed.loginIpRanges;
+              profile.tabVisibilities = parsed.tabVisibilities;
+              profile.applicationVisibilities = parsed.applicationVisibilities;
+              profile.apexClassAccesses = parsed.apexClassAccesses;
+              profile.pageAccesses = parsed.pageAccesses;
+              await profile.save();
+            } catch (error) {
+              failedComponentCount += 1;
+              coverage.failedPersist += 1;
+              recordFailureReason(
+                coverage,
+                "profile_metadata_enrichment",
+                error instanceof Error ? error.message : item.fullName,
+              );
             }
-            const parsed = parseProfileMetadataXml(decodeMetadataContent(item.content));
-            profile.description = profile.description ?? parsed.description;
-            profile.userLicense = profile.userLicense ?? parsed.userLicense;
-            profile.loginHours = parsed.loginHours;
-            profile.loginIpRanges = parsed.loginIpRanges;
-            await profile.save();
           }
         } catch (error) {
           deps.logger?.warn(
-            { error: error instanceof Error ? error.message : error },
-            "Profile Metadata API enrichment failed; continuing with Tooling data only",
+            { error: error instanceof Error ? error.message : error, chunkSize: chunk.length },
+            "Profile Metadata API batch read failed; continuing with Tooling data only",
+          );
+          failedComponentCount += chunk.length;
+          coverage.failedApi += chunk.length;
+          recordFailureReason(
+            coverage,
+            "profile_metadata_batch_read",
+            error instanceof Error ? error.message : undefined,
+          );
+        }
+      }
+
+      for (const chunk of chunkArray(permissionSetNamesForMetadata, readBatchSize)) {
+        try {
+          await withSalesforceJobToken(deps.salesforceService, jobId, async (connection) => {
+            const client = await resolveSecurityClient(deps, connection);
+            return client.readMetadata("PermissionSet", chunk);
+          });
+        } catch (error) {
+          deps.logger?.warn(
+            { error: error instanceof Error ? error.message : error, chunkSize: chunk.length },
+            "PermissionSet Metadata API batch read failed; Tooling grants remain authoritative",
           );
           failedComponentCount += 1;
         }
@@ -326,105 +376,126 @@ export function createSecurityExtractionProcessor(
         { $set: { progressPercent: 60 } },
       );
 
+      const objectPermissionDocs: Record<string, unknown>[] = [];
       for (const record of data.objectPermissions) {
         const parent = parentByPermissionSetId.get(record.ParentId);
         if (!parent) {
           continue;
         }
-        try {
-          await SalesforceObjectPermissionMetadata.create({
-            workspaceId: job.workspaceId,
-            salesforceConnectionId: job.salesforceConnectionId,
-            extractionJobId: job._id,
-            snapshotId: snapshot._id,
-            salesforceObjectPermissionId: record.Id,
-            parentKind: parent.kind,
-            parentSalesforcePermissionSetId: parent.salesforcePermissionSetId,
-            profileMetadataId: parent.profileMetadataId,
-            permissionSetMetadataId: parent.permissionSetMetadataId,
-            objectApiName: record.SobjectType,
-            canRead: record.PermissionsRead,
-            canCreate: record.PermissionsCreate,
-            canEdit: record.PermissionsEdit,
-            canDelete: record.PermissionsDelete,
-            canViewAllRecords: record.PermissionsViewAllRecords,
-            canModifyAllRecords: record.PermissionsModifyAllRecords,
-          });
-          grantedObjectPermissionCount += 1;
-        } catch {
-          failedComponentCount += 1;
-        }
+        objectPermissionDocs.push({
+          workspaceId: job.workspaceId,
+          salesforceConnectionId: job.salesforceConnectionId,
+          extractionJobId: job._id,
+          snapshotId: snapshot._id,
+          salesforceObjectPermissionId: record.Id,
+          parentKind: parent.kind,
+          parentSalesforcePermissionSetId: parent.salesforcePermissionSetId,
+          profileMetadataId: parent.profileMetadataId,
+          permissionSetMetadataId: parent.permissionSetMetadataId,
+          objectApiName: record.SobjectType,
+          canRead: record.PermissionsRead,
+          canCreate: record.PermissionsCreate,
+          canEdit: record.PermissionsEdit,
+          canDelete: record.PermissionsDelete,
+          canViewAllRecords: record.PermissionsViewAllRecords,
+          canModifyAllRecords: record.PermissionsModifyAllRecords,
+        });
       }
+      coverage.discovered += objectPermissionDocs.length;
+      const objectBulk = await bulkInsertInBatches(
+        SalesforceObjectPermissionMetadata,
+        objectPermissionDocs,
+        permissionBulkBatchSize,
+      );
+      grantedObjectPermissionCount = objectBulk.inserted;
+      coverage.persisted += objectBulk.inserted;
+      const objectBulkFailures = objectBulk.duplicateKey + objectBulk.otherErrors;
+      failedComponentCount += objectBulkFailures;
+      coverage.failedPersist += objectBulkFailures;
 
+      const fieldPermissionDocs: Record<string, unknown>[] = [];
       for (const record of data.fieldPermissions) {
         const parent = parentByPermissionSetId.get(record.ParentId);
         if (!parent) {
           continue;
         }
-        try {
-          await SalesforceFieldPermissionMetadata.create({
-            workspaceId: job.workspaceId,
-            salesforceConnectionId: job.salesforceConnectionId,
-            extractionJobId: job._id,
-            snapshotId: snapshot._id,
-            salesforceFieldPermissionId: record.Id,
-            parentKind: parent.kind,
-            parentSalesforcePermissionSetId: parent.salesforcePermissionSetId,
-            profileMetadataId: parent.profileMetadataId,
-            permissionSetMetadataId: parent.permissionSetMetadataId,
-            objectApiName: record.SobjectType,
-            fieldApiName: fieldApiNameFromSalesforceField(
-              record.Field,
-              record.SobjectType,
-            ),
-            readable: record.PermissionsRead,
-            editable: record.PermissionsEdit,
-          });
-          grantedFieldPermissionCount += 1;
-        } catch {
-          failedComponentCount += 1;
-        }
+        fieldPermissionDocs.push({
+          workspaceId: job.workspaceId,
+          salesforceConnectionId: job.salesforceConnectionId,
+          extractionJobId: job._id,
+          snapshotId: snapshot._id,
+          salesforceFieldPermissionId: record.Id,
+          parentKind: parent.kind,
+          parentSalesforcePermissionSetId: parent.salesforcePermissionSetId,
+          profileMetadataId: parent.profileMetadataId,
+          permissionSetMetadataId: parent.permissionSetMetadataId,
+          objectApiName: record.SobjectType,
+          fieldApiName: fieldApiNameFromSalesforceField(
+            record.Field,
+            record.SobjectType,
+          ),
+          readable: record.PermissionsRead,
+          editable: record.PermissionsEdit,
+        });
       }
+      coverage.discovered += fieldPermissionDocs.length;
+      const fieldBulk = await bulkInsertInBatches(
+        SalesforceFieldPermissionMetadata,
+        fieldPermissionDocs,
+        permissionBulkBatchSize,
+      );
+      grantedFieldPermissionCount = fieldBulk.inserted;
+      coverage.persisted += fieldBulk.inserted;
+      const fieldBulkFailures = fieldBulk.duplicateKey + fieldBulk.otherErrors;
+      failedComponentCount += fieldBulkFailures;
+      coverage.failedPersist += fieldBulkFailures;
 
+      const componentAccessDocs: Record<string, unknown>[] = [];
       for (const record of data.setupEntityAccess) {
         const parent = parentByPermissionSetId.get(record.ParentId);
         if (!parent) {
           continue;
         }
-        try {
-          const componentType = mapSetupEntityTypeToComponentType(
-            record.SetupEntityType,
-          );
-          await SalesforceComponentAccessMetadata.create({
-            workspaceId: job.workspaceId,
-            salesforceConnectionId: job.salesforceConnectionId,
-            extractionJobId: job._id,
-            snapshotId: snapshot._id,
-            salesforceSetupEntityAccessId: record.Id,
-            parentKind: parent.kind,
-            parentSalesforcePermissionSetId: parent.salesforcePermissionSetId,
-            profileMetadataId: parent.profileMetadataId,
-            permissionSetMetadataId: parent.permissionSetMetadataId,
-            componentType,
-            componentSalesforceId: record.SetupEntityId,
-            componentApiName: record.SetupEntity?.Name ?? record.SetupEntityId,
-            namespacePrefix: record.SetupEntity?.NamespacePrefix ?? undefined,
-          });
-          componentAccessCount += 1;
-        } catch {
-          failedComponentCount += 1;
-        }
+        const componentType = mapSetupEntityTypeToComponentType(
+          record.SetupEntityType,
+        );
+        componentAccessDocs.push({
+          workspaceId: job.workspaceId,
+          salesforceConnectionId: job.salesforceConnectionId,
+          extractionJobId: job._id,
+          snapshotId: snapshot._id,
+          salesforceSetupEntityAccessId: record.Id,
+          parentKind: parent.kind,
+          parentSalesforcePermissionSetId: parent.salesforcePermissionSetId,
+          profileMetadataId: parent.profileMetadataId,
+          permissionSetMetadataId: parent.permissionSetMetadataId,
+          componentType,
+          componentSalesforceId: record.SetupEntityId,
+          componentApiName: record.SetupEntity?.Name ?? record.SetupEntityId,
+          namespacePrefix: record.SetupEntity?.NamespacePrefix ?? undefined,
+        });
       }
+      coverage.discovered += componentAccessDocs.length;
+      const componentBulk = await bulkInsertInBatches(
+        SalesforceComponentAccessMetadata,
+        componentAccessDocs,
+        permissionBulkBatchSize,
+      );
+      componentAccessCount = componentBulk.inserted;
+      coverage.persisted += componentBulk.inserted;
+      const componentBulkFailures =
+        componentBulk.duplicateKey + componentBulk.otherErrors;
+      failedComponentCount += componentBulkFailures;
+      coverage.failedPersist += componentBulkFailures;
 
       const partialFailure = failedComponentCount > 0;
       const totalParents = profileCount + permissionSetCount;
       const completedAt = new Date();
-      const finalStatus =
-        totalParents === 0
-          ? "failed"
-          : partialFailure
-            ? "failed_partial"
-            : "completed";
+      const finalStatus = resolveSecurityExtractionStatus({
+        profileCount,
+        permissionSetCount,
+        failedComponentCount,
+      });
 
       snapshot.status = finalStatus;
       snapshot.profileCount = profileCount;
@@ -435,6 +506,7 @@ export function createSecurityExtractionProcessor(
       snapshot.systemPermissionCount = systemPermissionCount;
       snapshot.componentAccessCount = componentAccessCount;
       snapshot.failedComponentCount = failedComponentCount;
+      snapshot.extractionCoverage = coverage;
       snapshot.completedAt = completedAt;
       if (partialFailure) {
         snapshot.errorSummary = `Failed security components: ${failedComponentCount}`;
@@ -472,6 +544,24 @@ export function createSecurityExtractionProcessor(
           },
         },
       );
+
+      logMetadataExtractionAudit(deps.logger, {
+        action:
+          finalStatus === "failed"
+            ? "metadata.extraction.failed"
+            : partialFailure
+              ? "metadata.extraction.partial"
+              : "metadata.extraction.completed",
+        actorId: job.createdBy.toString(),
+        workspaceId: job.workspaceId.toString(),
+        salesforceConnectionId: job.salesforceConnectionId.toString(),
+        jobId: job._id.toString(),
+        jobType: job.jobType,
+        snapshotId: snapshot._id.toString(),
+        result: finalStatus,
+        failedComponentCount,
+        errorCategory: finalStatus === "failed" ? "no_security_parents" : undefined,
+      });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Security extraction failed";

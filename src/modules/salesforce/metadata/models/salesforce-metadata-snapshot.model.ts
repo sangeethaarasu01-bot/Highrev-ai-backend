@@ -1,4 +1,5 @@
 import mongoose, { Schema, type HydratedDocument, type Model, type Types } from "mongoose";
+import type { ExtractionCoverage } from "../extraction-coverage.types.js";
 
 export type SalesforceMetadataSnapshotStatus =
   | "processing"
@@ -10,7 +11,8 @@ export type SalesforceMetadataSnapshotKind =
   | "object_metadata"
   | "apex_metadata"
   | "flow_metadata"
-  | "security_metadata";
+  | "security_metadata"
+  | "lwc_metadata";
 
 export type SalesforceMetadataSnapshotDocument = HydratedDocument<{
   snapshotKind: SalesforceMetadataSnapshotKind;
@@ -23,6 +25,9 @@ export type SalesforceMetadataSnapshotDocument = HydratedDocument<{
   objectCount: number;
   fieldCount: number;
   relationshipCount: number;
+  validationRuleCount: number;
+  recordTypeCount: number;
+  pageLayoutCount: number;
   apexClassCount: number;
   apexTriggerCount: number;
   flowCount: number;
@@ -36,7 +41,10 @@ export type SalesforceMetadataSnapshotDocument = HydratedDocument<{
   grantedFieldPermissionCount: number;
   systemPermissionCount: number;
   componentAccessCount: number;
+  lwcBundleCount: number;
+  lwcResourceCount: number;
   failedComponentCount: number;
+  extractionCoverage?: ExtractionCoverage;
   startedAt: Date;
   completedAt?: Date;
   errorSummary?: string;
@@ -67,7 +75,13 @@ const salesforceMetadataSnapshotSchema = new Schema(
     version: { type: Number, required: true, min: 1 },
     snapshotKind: {
       type: String,
-      enum: ["object_metadata", "apex_metadata", "flow_metadata", "security_metadata"],
+      enum: [
+        "object_metadata",
+        "apex_metadata",
+        "flow_metadata",
+        "security_metadata",
+        "lwc_metadata",
+      ],
       required: true,
       default: "object_metadata",
       index: true,
@@ -82,6 +96,9 @@ const salesforceMetadataSnapshotSchema = new Schema(
     objectCount: { type: Number, required: true, default: 0, min: 0 },
     fieldCount: { type: Number, required: true, default: 0, min: 0 },
     relationshipCount: { type: Number, required: true, default: 0, min: 0 },
+    validationRuleCount: { type: Number, required: true, default: 0, min: 0 },
+    recordTypeCount: { type: Number, required: true, default: 0, min: 0 },
+    pageLayoutCount: { type: Number, required: true, default: 0, min: 0 },
     apexClassCount: { type: Number, required: true, default: 0, min: 0 },
     apexTriggerCount: { type: Number, required: true, default: 0, min: 0 },
     flowCount: { type: Number, required: true, default: 0, min: 0 },
@@ -95,7 +112,27 @@ const salesforceMetadataSnapshotSchema = new Schema(
     grantedFieldPermissionCount: { type: Number, required: true, default: 0, min: 0 },
     systemPermissionCount: { type: Number, required: true, default: 0, min: 0 },
     componentAccessCount: { type: Number, required: true, default: 0, min: 0 },
+    lwcBundleCount: { type: Number, required: true, default: 0, min: 0 },
+    lwcResourceCount: { type: Number, required: true, default: 0, min: 0 },
     failedComponentCount: { type: Number, required: true, default: 0, min: 0 },
+    extractionCoverage: {
+      discovered: { type: Number, default: 0, min: 0 },
+      processed: { type: Number, default: 0, min: 0 },
+      persisted: { type: Number, default: 0, min: 0 },
+      unavailable: { type: Number, default: 0, min: 0 },
+      failedApi: { type: Number, default: 0, min: 0 },
+      failedPersist: { type: Number, default: 0, min: 0 },
+      failureReasons: {
+        type: [
+          {
+            code: { type: String, required: true },
+            count: { type: Number, required: true, min: 1 },
+            sample: { type: String, maxlength: 500 },
+          },
+        ],
+        default: [],
+      },
+    },
     startedAt: { type: Date, required: true },
     completedAt: { type: Date },
     errorSummary: { type: String, maxlength: 2000 },

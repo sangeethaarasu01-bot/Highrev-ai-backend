@@ -39,5 +39,7 @@ export const securityGrantedPermissionsQuerySchema = metadataWorkspaceQuerySchem
   .extend({
     objectApiName: z.string().min(1).optional(),
     permissionApiName: z.string().min(1).optional(),
-    componentType: z.enum(["apex_class", "visualforce_page", "other"]).optional(),
+    componentType: z
+      .enum(["apex_class", "visualforce_page", "lightning_component", "other"])
+      .optional(),
   });

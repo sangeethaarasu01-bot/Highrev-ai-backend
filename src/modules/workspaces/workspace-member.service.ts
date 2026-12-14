@@ -1,5 +1,6 @@
-import mongoose from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 import { AppError } from "../../middleware/error-handler.js";
+import { runInTransaction } from "../../database/transactions.js";
 import {
   assertActiveWorkspaceMembership,
   assertWorkspaceRole,
@@ -83,4 +84,109 @@ export async function updateWorkspaceMemberRole(
     membershipStatus: targetMembership.status,
     joinedAt: targetMembership.joinedAt.toISOString(),
   };
+}
+
+export async function removeWorkspaceMember(
+  actorUserId: string,
+  workspaceId: string,
+  targetUserId: string,
+): Promise<void> {
+  if (!mongoose.isValidObjectId(targetUserId)) {
+    throw new AppError("Member not found", 404);
+  }
+
+  const isSelfRemoval = targetUserId === actorUserId;
+
+  const actorMembership = isSelfRemoval
+    ? await assertActiveWorkspaceMembership(actorUserId, workspaceId)
+    : await assertWorkspaceRole(actorUserId, workspaceId, ["owner", "admin"]);
+
+  const workspace = await Workspace.findOne({ _id: workspaceId, status: "active" });
+  if (!workspace) {
+    throw new AppError("Workspace not found", 404);
+  }
+
+  const targetMembership = await WorkspaceMembership.findOne({
+    workspaceId,
+    userId: targetUserId,
+    status: "active",
+  });
+
+  if (!targetMembership) {
+    throw new AppError("Member not found", 404);
+  }
+
+  if (targetMembership.role === "owner") {
+    throw new AppError("Transfer workspace ownership before removing the owner", 403);
+  }
+
+  if (!isSelfRemoval) {
+    if (actorMembership.role === "admin" && targetMembership.role === "admin") {
+      throw new AppError("Insufficient workspace permissions", 403);
+    }
+  }
+
+  targetMembership.status = "inactive";
+  targetMembership.removedAt = new Date();
+  targetMembership.removedByUserId = new mongoose.Types.ObjectId(actorUserId);
+  await targetMembership.save();
+}
+
+export async function transferWorkspaceOwnership(
+  actorUserId: string,
+  workspaceId: string,
+  newOwnerUserId: string,
+): Promise<{ workspaceId: string; newOwnerUserId: string }> {
+  if (!mongoose.isValidObjectId(newOwnerUserId)) {
+    throw new AppError("Member not found", 404);
+  }
+
+  await assertWorkspaceRole(actorUserId, workspaceId, ["owner"]);
+
+  if (newOwnerUserId === actorUserId) {
+    throw new AppError("Select a different member to transfer ownership", 400);
+  }
+
+  return runInTransaction(async (session: ClientSession) => {
+    const workspace = await Workspace.findOne({
+      _id: workspaceId,
+      status: "active",
+    }).session(session);
+    if (!workspace) {
+      throw new AppError("Workspace not found", 404);
+    }
+
+    const currentOwnerMembership = await WorkspaceMembership.findOne({
+      workspaceId,
+      userId: actorUserId,
+      role: "owner",
+      status: "active",
+    }).session(session);
+    if (!currentOwnerMembership) {
+      throw new AppError("Insufficient workspace permissions", 403);
+    }
+
+    const targetMembership = await WorkspaceMembership.findOne({
+      workspaceId,
+      userId: newOwnerUserId,
+      status: "active",
+    }).session(session);
+    if (!targetMembership) {
+      throw new AppError("Member not found", 404);
+    }
+
+    if (targetMembership.role === "owner") {
+      return { workspaceId, newOwnerUserId };
+    }
+
+    currentOwnerMembership.role = "admin";
+    targetMembership.role = "owner";
+    workspace.ownerId = targetMembership.userId;
+
+    await currentOwnerMembership.save({ session });
+    await targetMembership.save({ session });
+    await workspace.save({ session });
+
+    return { workspaceId, newOwnerUserId };
+  });
 }

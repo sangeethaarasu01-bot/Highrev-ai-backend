@@ -1,6 +1,5 @@
 import type { Env } from "../../config/env.js";
 import { AppError } from "../../middleware/error-handler.js";
-import type { SalesforceEnvironment } from "./salesforce-oauth-state.model.js";
 import type {
   SalesforceIdentityResponse,
   SalesforceOrganizationQueryResult,

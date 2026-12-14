@@ -47,7 +47,7 @@ const salesforceFlowElementMetadataSchema = new Schema(
       required: true,
       index: true,
     },
-    salesforceFlowId: { type: String, required: true, maxlength: 32 },
+    salesforceFlowId: { type: String, required: true, maxlength: 255 },
     developerName: { type: String, required: true, maxlength: 255 },
     label: { type: String, maxlength: 255 },
     elementType: { type: String, required: true, maxlength: 64, index: true },

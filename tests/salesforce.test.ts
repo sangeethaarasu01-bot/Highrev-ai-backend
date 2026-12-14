@@ -5,7 +5,7 @@ import { SalesforceConnection } from "../src/modules/salesforce/salesforce-conne
 import { SalesforceOAuthState } from "../src/modules/salesforce/salesforce-oauth-state.model.js";
 import { decryptField, encryptField } from "../src/utils/field-encryption.js";
 import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js";
-import { createTestApp, withOrigin } from "./helpers.js";
+import { createTestApp, registerAndLogin, withOrigin } from "./helpers.js";
 import { createMockSalesforceOAuthClient } from "./salesforce-mock-client.js";
 
 describe("Salesforce organization connection", () => {
@@ -20,20 +20,6 @@ describe("Salesforce organization connection", () => {
   beforeEach(async () => {
     await clearDatabase();
   });
-
-  async function registerAndLogin(agent: request.SuperAgentTest, suffix: string) {
-    const payload = {
-      fullName: `SF User ${suffix}`,
-      email: `sf-user-${suffix}@highrev.test`,
-      password: "Str0ngPass!",
-    };
-    await withOrigin(agent.post("/api/auth/register")).send(payload);
-    await withOrigin(agent.post("/api/auth/login")).send({
-      email: payload.email,
-      password: payload.password,
-    });
-    return payload;
-  }
 
   async function createWorkspace(agent: request.SuperAgentTest, name: string) {
     const response = await withOrigin(agent.post("/api/workspaces")).send({ name });
@@ -570,11 +556,10 @@ describe("Salesforce organization connection", () => {
     const { WorkspaceMembership } = await import(
       "../src/modules/memberships/membership.model.js"
     );
-    const { User } = await import("../src/modules/users/user.model.js");
-    const memberUser = await User.findOne({ email: "sf-user-role-member@highrev.test" });
+    const memberMe = await member.get("/api/auth/me");
     await WorkspaceMembership.create({
       workspaceId,
-      userId: memberUser!._id,
+      userId: memberMe.body.data.user.id,
       role: "member",
       status: "active",
       joinedAt: new Date(),
@@ -624,5 +609,42 @@ describe("Salesforce organization connection", () => {
     expect(listResponse.body.data.connections).toHaveLength(1);
     expect(JSON.stringify(listResponse.body)).not.toContain("accessTokenEncrypted");
     expect(JSON.stringify(listResponse.body)).not.toContain("mock-access-token");
+  });
+
+  it("enforces server-side connection limits", async () => {
+    resetEnvCache();
+    const env = parseEnv({
+      ...process.env,
+      SALESFORCE_CONNECTION_LIMIT: "1",
+    });
+    const app = createTestApp(() => "connected", {
+      envOverrides: { SALESFORCE_CONNECTION_LIMIT: "1" },
+      salesforceOAuthClient: createMockSalesforceOAuthClient(env),
+    });
+    const agent = request.agent(app);
+    await registerAndLogin(agent, "limit");
+    const workspaceId = await createWorkspace(agent, "Limit Workspace");
+
+    const first = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId, environment: "sandbox" });
+    expect(first.status).toBe(200);
+
+    await request(app).get("/api/salesforce/callback").query({
+      code: "good-code",
+      state: first.body.data.state,
+    });
+
+    const activeConnections = await SalesforceConnection.countDocuments({
+      workspaceId,
+      connectionStatus: "active",
+    });
+    expect(activeConnections).toBe(1);
+
+    const blocked = await agent
+      .get("/api/salesforce/connect")
+      .query({ workspaceId, environment: "production" });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.message).toContain("connection limit");
   });
 });

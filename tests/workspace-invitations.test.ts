@@ -2,10 +2,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { User } from "../src/modules/users/user.model.js";
 import { WorkspaceMembership } from "../src/modules/memberships/membership.model.js";
+import { Workspace } from "../src/modules/workspaces/workspace.model.js";
 import { WorkspaceInvitation } from "../src/modules/workspaces/workspace-invitation.model.js";
 import { hashInvitationToken } from "../src/utils/invitation-token.js";
 import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js";
-import { createTestApp, withOrigin } from "./helpers.js";
+import {
+  createTestApp,
+  registerAndLogin,
+  verifyRegisteredUserFromResponse,
+  withOrigin,
+} from "./helpers.js";
 
 describe("workspace invitations and roles", () => {
   beforeAll(async () => {
@@ -19,20 +25,6 @@ describe("workspace invitations and roles", () => {
   beforeEach(async () => {
     await clearDatabase();
   });
-
-  async function registerAndLogin(agent: request.SuperAgentTest, suffix: string) {
-    const payload = {
-      fullName: `User ${suffix}`,
-      email: `user-${suffix}@highrev.test`,
-      password: "Str0ngPass!",
-    };
-    await withOrigin(agent.post("/api/auth/register")).send(payload);
-    await withOrigin(agent.post("/api/auth/login")).send({
-      email: payload.email,
-      password: payload.password,
-    });
-    return payload;
-  }
 
   async function createWorkspace(agent: request.SuperAgentTest, name: string) {
     const created = await withOrigin(agent.post("/api/workspaces")).send({ name });
@@ -109,6 +101,29 @@ describe("workspace invitations and roles", () => {
     );
   });
 
+  it("returns invitation preview by token", async () => {
+    const app = createTestApp();
+    const owner = request.agent(app);
+    await registerAndLogin(owner, "preview-owner");
+    const workspaceId = await createWorkspace(owner, "Preview WS");
+
+    const created = await withOrigin(
+      owner.post(`/api/workspaces/${workspaceId}/invitations`),
+    ).send({ email: "preview-user@highrev.test", role: "admin" });
+
+    const token = created.body.data.token as string;
+    const preview = await request(app)
+      .get("/api/workspaces/invitations/preview")
+      .query({ token });
+
+    expect(preview.status).toBe(200);
+    expect(preview.body.data.preview.workspaceName).toBe("Preview WS");
+    expect(preview.body.data.preview.invitedEmail).toBe("preview-user@highrev.test");
+    expect(preview.body.data.preview.roleLabel).toBe("Admin");
+    expect(preview.body.data.preview.actionable).toBe(true);
+    expect(preview.body.data.preview.accountExists).toBe(false);
+  });
+
   it("rejects invitation acceptance for wrong email", async () => {
     const app = createTestApp();
     const owner = request.agent(app);
@@ -126,6 +141,47 @@ describe("workspace invitations and roles", () => {
     ).send({ token: created.body.data.token });
 
     expect(response.status).toBe(403);
+    expect(response.body.message).toContain("someone-else@highrev.test");
+  });
+
+  async function registerWithoutEmailVerification(
+    agent: request.SuperAgentTest,
+    suffix: string,
+  ) {
+    const payload = {
+      fullName: `User ${suffix}`,
+      email: `user-${suffix}@highrev.test`,
+      password: "Str0ngPass!",
+    };
+    await withOrigin(agent.post("/api/auth/register")).send(payload);
+    await withOrigin(agent.post("/api/auth/login")).send({
+      email: payload.email,
+      password: payload.password,
+    });
+    return payload;
+  }
+
+  it("blocks accept until email is verified", async () => {
+    const app = createTestApp();
+    const owner = request.agent(app);
+    const invitee = request.agent(app);
+    await registerAndLogin(owner, "verify-owner");
+    const inviteePayload = await registerWithoutEmailVerification(
+      invitee,
+      "verify-invitee",
+    );
+    const workspaceId = await createWorkspace(owner, "Verify Accept");
+
+    const created = await withOrigin(
+      owner.post(`/api/workspaces/${workspaceId}/invitations`),
+    ).send({ email: inviteePayload.email, role: "member" });
+
+    const accept = await withOrigin(
+      invitee.post("/api/workspaces/invitations/accept"),
+    ).send({ token: created.body.data.token });
+
+    expect(accept.status).toBe(403);
+    expect(accept.body.message).toContain("verify your email");
   });
 
   it("rejects expired invitations", async () => {
@@ -170,7 +226,9 @@ describe("workspace invitations and roles", () => {
       agent.delete(`/api/workspaces/${workspaceId}/invitations/${invitationId}`),
     );
     expect(revoked.status).toBe(200);
-    expect(revoked.body.data.invitation.status).toBe("revoked");
+    const stored = await WorkspaceInvitation.findById(invitationId);
+    expect(stored?.status).toBe("revoked");
+    expect(stored?.revokedAt).toBeTruthy();
   });
 
   it("updates member roles with hierarchy checks", async () => {
@@ -264,6 +322,126 @@ describe("workspace invitations and roles", () => {
       agent.post("/api/workspaces/invitations/accept"),
     ).send({ token: "not-a-real-invitation-token" });
     expect(response.status).toBe(404);
+  });
+
+  it("blocks standalone workspace creation while invitation is pending", async () => {
+    const app = createTestApp();
+    const owner = request.agent(app);
+    const guest = request.agent(app);
+    await registerAndLogin(owner, "block-ws-owner");
+    const workspaceId = await createWorkspace(owner, "Block WS Owner");
+
+    const inviteEmail = "blocked-ws@highrev.test";
+    await withOrigin(
+      owner.post(`/api/workspaces/${workspaceId}/invitations`),
+    ).send({ email: inviteEmail, role: "member" });
+
+    const password = "Str0ngPass!";
+    const registered = await withOrigin(guest.post("/api/auth/register")).send({
+      fullName: "Blocked Guest",
+      email: inviteEmail,
+      password,
+      confirmPassword: password,
+    });
+    expect(registered.status).toBe(201);
+    await verifyRegisteredUserFromResponse(guest, registered);
+    await withOrigin(guest.post("/api/auth/login")).send({
+      email: inviteEmail,
+      password,
+    });
+
+    const blocked = await withOrigin(guest.post("/api/workspaces")).send({
+      name: "Baba Personal",
+    });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.message).toContain("pending workspace invitation");
+
+    const ownedByGuest = await Workspace.find({ name: "Baba Personal" });
+    expect(ownedByGuest).toHaveLength(0);
+  });
+
+  it("accepts pending invitation by id into the inviter workspace only", async () => {
+    const app = createTestApp();
+    const owner = request.agent(app);
+    const guest = request.agent(app);
+    await registerAndLogin(owner, "accept-id-owner");
+    const guestPayload = await registerWithoutEmailVerification(guest, "accept-id-guest");
+    const ownerWorkspaceId = await createWorkspace(owner, "John Team");
+
+    const created = await withOrigin(
+      owner.post(`/api/workspaces/${ownerWorkspaceId}/invitations`),
+    ).send({ email: guestPayload.email, role: "member" });
+
+    const invitationId = created.body.data.invitation.id as string;
+    const guestUser = await User.findOne({ email: guestPayload.email });
+    await User.updateOne({ _id: guestUser!._id }, { emailVerified: true });
+
+    const beforeWorkspaces = await Workspace.find({ ownerId: guestUser!._id });
+    expect(beforeWorkspaces).toHaveLength(0);
+
+    const accepted = await withOrigin(
+      guest.post("/api/workspaces/invitations/accept-pending"),
+    ).send({ invitationId });
+
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.data.workspaceId).toBe(ownerWorkspaceId);
+
+    const afterWorkspaces = await Workspace.find({ ownerId: guestUser!._id });
+    expect(afterWorkspaces).toHaveLength(0);
+
+    const membership = await WorkspaceMembership.findOne({
+      workspaceId: ownerWorkspaceId,
+      userId: guestUser!._id,
+      status: "active",
+    });
+    expect(membership?.role).toBe("member");
+  });
+
+  it("registers from invitation, verifies email, and joins inviter workspace", async () => {
+    const app = createTestApp();
+    const owner = request.agent(app);
+    await registerAndLogin(owner, "invite-register-owner");
+    const workspaceId = await createWorkspace(owner, "Invite Register");
+
+    const created = await withOrigin(
+      owner.post(`/api/workspaces/${workspaceId}/invitations`),
+    ).send({ email: "brand-new@highrev.test", role: "member" });
+
+    const token = created.body.data.token as string;
+    const guest = request.agent(app);
+    const registered = await withOrigin(
+      guest.post("/api/workspaces/invitations/register"),
+    ).send({
+      token,
+      password: "Str0ngPass!",
+      confirmPassword: "Str0ngPass!",
+    });
+
+    expect(registered.status).toBe(201);
+    expect(registered.body.data.user.email).toBe("brand-new@highrev.test");
+    expect(registered.body.data.user.emailVerified).toBe(true);
+    expect(registered.body.data.workspaceId).toBe(workspaceId);
+
+    const storedInvite = await WorkspaceInvitation.findById(
+      created.body.data.invitation.id,
+    );
+    expect(storedInvite?.status).toBe("accepted");
+
+    const user = await User.findOne({ email: "brand-new@highrev.test" }).select(
+      "+passwordHash",
+    );
+    expect(user?.passwordHash).toBeTruthy();
+    expect(user?.emailVerified).toBe(true);
+
+    const ownedByGuest = await Workspace.find({ ownerId: user!._id });
+    expect(ownedByGuest).toHaveLength(0);
+
+    const membership = await WorkspaceMembership.findOne({
+      workspaceId,
+      userId: user!._id,
+      status: "active",
+    });
+    expect(membership?.role).toBe("member");
   });
 
   it("declines invitation for matching user", async () => {

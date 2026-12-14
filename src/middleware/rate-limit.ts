@@ -24,6 +24,10 @@ export function createLoginRateLimit(env: Env) {
   return createLimiter(env, env.RATE_LIMIT_LOGIN_MAX);
 }
 
+export function createPasswordResetRateLimit(env: Env) {
+  return createLimiter(env, env.RATE_LIMIT_PASSWORD_RESET_MAX);
+}
+
 export function createSalesforceConnectRateLimit(env: Env) {
   return createLimiter(env, env.RATE_LIMIT_SALESFORCE_CONNECT_MAX);
 }

@@ -1,4 +1,6 @@
 import { Session } from "../../modules/auth/session.model.js";
+import { PasswordReset } from "../../modules/auth/password-reset.model.js";
+import { EmailVerification } from "../../modules/auth/email-verification.model.js";
 import { WorkspaceMembership } from "../../modules/memberships/membership.model.js";
 import { User } from "../../modules/users/user.model.js";
 import { Workspace } from "../../modules/workspaces/workspace.model.js";
@@ -11,6 +13,9 @@ import { SalesforceMetadataSnapshot } from "../../modules/salesforce/metadata/mo
 import { SalesforceObjectMetadata } from "../../modules/salesforce/metadata/models/salesforce-object-metadata.model.js";
 import { SalesforceFieldMetadata } from "../../modules/salesforce/metadata/models/salesforce-field-metadata.model.js";
 import { SalesforceRelationshipMetadata } from "../../modules/salesforce/metadata/models/salesforce-relationship-metadata.model.js";
+import { SalesforceValidationRuleMetadata } from "../../modules/salesforce/metadata/models/salesforce-validation-rule-metadata.model.js";
+import { SalesforceRecordTypeMetadata } from "../../modules/salesforce/metadata/models/salesforce-record-type-metadata.model.js";
+import { SalesforcePageLayoutMetadata } from "../../modules/salesforce/metadata/models/salesforce-page-layout-metadata.model.js";
 import { SalesforceApexClassMetadata } from "../../modules/salesforce/metadata/models/salesforce-apex-class-metadata.model.js";
 import { SalesforceApexTriggerMetadata } from "../../modules/salesforce/metadata/models/salesforce-apex-trigger-metadata.model.js";
 import { SalesforceApexSourceCode } from "../../modules/salesforce/metadata/models/salesforce-apex-source-code.model.js";
@@ -25,11 +30,17 @@ import { SalesforceObjectPermissionMetadata } from "../../modules/salesforce/met
 import { SalesforceFieldPermissionMetadata } from "../../modules/salesforce/metadata/models/salesforce-field-permission-metadata.model.js";
 import { SalesforceSystemPermissionMetadata } from "../../modules/salesforce/metadata/models/salesforce-system-permission-metadata.model.js";
 import { SalesforceComponentAccessMetadata } from "../../modules/salesforce/metadata/models/salesforce-component-access-metadata.model.js";
+import { SalesforceLwcBundleMetadata } from "../../modules/salesforce/metadata/models/salesforce-lwc-bundle-metadata.model.js";
+import { SalesforceLwcResourceMetadata } from "../../modules/salesforce/metadata/models/salesforce-lwc-resource-metadata.model.js";
+import { OrganizationAnalysisJob } from "../../modules/organization-analysis/models/organization-analysis-job.model.js";
+import { OrganizationAnalysisFinding } from "../../modules/organization-analysis/models/organization-analysis-finding.model.js";
 
 export function getRegisteredModels() {
   return [
     User,
     Session,
+    PasswordReset,
+    EmailVerification,
     Workspace,
     WorkspaceInvitation,
     WorkspaceMembership,
@@ -41,6 +52,9 @@ export function getRegisteredModels() {
     SalesforceObjectMetadata,
     SalesforceFieldMetadata,
     SalesforceRelationshipMetadata,
+    SalesforceValidationRuleMetadata,
+    SalesforceRecordTypeMetadata,
+    SalesforcePageLayoutMetadata,
     SalesforceApexClassMetadata,
     SalesforceApexTriggerMetadata,
     SalesforceApexSourceCode,
@@ -55,6 +69,10 @@ export function getRegisteredModels() {
     SalesforceFieldPermissionMetadata,
     SalesforceSystemPermissionMetadata,
     SalesforceComponentAccessMetadata,
+    SalesforceLwcBundleMetadata,
+    SalesforceLwcResourceMetadata,
+    OrganizationAnalysisJob,
+    OrganizationAnalysisFinding,
   ];
 }
 

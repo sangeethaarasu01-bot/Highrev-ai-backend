@@ -58,7 +58,7 @@ const salesforceFlowVersionMetadataSchema = new Schema(
       required: true,
       index: true,
     },
-    salesforceFlowId: { type: String, required: true, maxlength: 32 },
+    salesforceFlowId: { type: String, required: true, maxlength: 255 },
     salesforceFlowDefinitionId: { type: String, required: true, maxlength: 64 },
     versionNumber: { type: Number, required: true, min: 1 },
     status: { type: String, required: true, maxlength: 64, index: true },

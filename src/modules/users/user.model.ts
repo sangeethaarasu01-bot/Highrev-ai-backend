@@ -7,6 +7,7 @@ export type UserDocument = HydratedDocument<{
   googleId?: string;
   isActive: boolean;
   emailVerified: boolean;
+  pendingEmail?: string;
   createdAt: Date;
   updatedAt: Date;
 }>;
@@ -26,6 +27,7 @@ const userSchema = new Schema(
     googleId: { type: String, trim: true, sparse: true, unique: true },
     isActive: { type: Boolean, required: true, default: true },
     emailVerified: { type: Boolean, required: true, default: false },
+    pendingEmail: { type: String, trim: true, lowercase: true, maxlength: 320 },
   },
   { timestamps: true },
 );
