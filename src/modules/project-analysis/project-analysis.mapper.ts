@@ -106,6 +106,7 @@ export function toPublicUserStory(story: ProjectUserStoryDocument) {
     reviewNote: story.reviewNote,
     editedAt: story.editedAt?.toISOString(),
     reviewedAt: story.reviewedAt?.toISOString(),
+    completedAt: story.completedAt?.toISOString(),
     createdAt: story.createdAt.toISOString(),
     updatedAt: story.updatedAt.toISOString(),
   };

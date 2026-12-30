@@ -40,6 +40,7 @@ import { ProjectCodeGenerationJob } from "../code-generation/models/project-code
 import { ProjectGeneratedArtifact } from "../code-generation/models/project-generated-artifact.model.js";
 import { ProjectGeneratedArtifactVersion } from "../code-generation/models/project-generated-artifact-version.model.js";
 import { SalesforceMetadataSnapshot } from "../salesforce/metadata/models/salesforce-metadata-snapshot.model.js";
+import { StoryWorkspace } from "../story-workspace/story-workspace.model.js";
 
 export type ProjectAnalysisServiceDeps = {
   env: Env;
@@ -407,6 +408,7 @@ export function createProjectAnalysisService(deps: ProjectAnalysisServiceDeps) {
     await ProjectGeneratedArtifact.deleteMany(scope);
     await ProjectTechnicalDesignVersion.deleteMany(scope);
     await ProjectTechnicalDesign.deleteMany(scope);
+    await StoryWorkspace.deleteMany(scope);
     await story.deleteOne();
   }
 
@@ -792,6 +794,30 @@ export function createProjectAnalysisService(deps: ProjectAnalysisServiceDeps) {
     return toPublicTechnicalDesign(design);
   }
 
+  async function reopenTechnicalDesign(
+    userId: string,
+    workspaceId: string,
+    projectId: string,
+    designId: string,
+  ) {
+    const design = await loadTechnicalDesign(userId, workspaceId, projectId, designId);
+    const generating = await ProjectCodeGenerationJob.exists({
+      workspaceId,
+      projectId,
+      technicalDesignIds: design._id,
+      status: { $in: ["pending", "processing"] },
+    });
+    if (generating) {
+      throw new AppError("Wait for code generation to finish before editing the design", 409);
+    }
+    design.status = "draft";
+    design.reviewNote = undefined;
+    design.reviewedAt = undefined;
+    design.reviewedBy = undefined;
+    await design.save();
+    return toPublicTechnicalDesign(design);
+  }
+
   async function regenerateTechnicalDesign(
     userId: string,
     workspaceId: string,
@@ -877,6 +903,7 @@ export function createProjectAnalysisService(deps: ProjectAnalysisServiceDeps) {
     getTechnicalDesignByStory,
     updateTechnicalDesign,
     setTechnicalDesignStatus,
+    reopenTechnicalDesign,
     regenerateTechnicalDesign,
   };
 }

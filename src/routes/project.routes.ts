@@ -20,12 +20,24 @@ import {
 } from "../modules/projects/project-document-storage.js";
 import { createProjectService } from "../modules/projects/project.service.js";
 import { createProjectUploadMiddleware } from "../modules/projects/project-upload.middleware.js";
+import { createDeploymentController } from "../modules/deployment/deployment.controller.js";
+import { createDeploymentService } from "../modules/deployment/deployment.service.js";
+import type { SalesforceDeployClientFactory } from "../modules/deployment/salesforce-deploy.client.js";
+import {
+  createSalesforceOAuthClient,
+  type SalesforceOAuthClient,
+} from "../modules/salesforce/salesforce-oauth.client.js";
+import { createSalesforceService } from "../modules/salesforce/salesforce.service.js";
+import { createStoryWorkspaceController } from "../modules/story-workspace/story-workspace.controller.js";
+import { createStoryWorkspaceService } from "../modules/story-workspace/story-workspace.service.js";
 
 export type ProjectRouterDeps = {
   env: Env;
   logger?: Logger;
   projectDocumentStorage?: ProjectDocumentStorage;
   claudeClientFactory?: (input: { apiKey: string; model: string }) => ClaudeClient;
+  oauthClient?: SalesforceOAuthClient;
+  deployClientFactory?: SalesforceDeployClientFactory;
 };
 
 export function createProjectRouter(deps: ProjectRouterDeps): Router {
@@ -65,6 +77,25 @@ export function createProjectRouter(deps: ProjectRouterDeps): Router {
     createClaude: deps.claudeClientFactory,
   });
   const codeGenerationController = createCodeGenerationController(codeGenerationService);
+  const workspaceService = createStoryWorkspaceService({
+    env: deps.env,
+    logger: deps.logger,
+    createClaude: deps.claudeClientFactory,
+  });
+  const workspace = createStoryWorkspaceController(workspaceService);
+  const deployment = createDeploymentController(
+    createDeploymentService({
+      env: deps.env,
+      logger: deps.logger,
+      salesforce: createSalesforceService({
+        env: deps.env,
+        logger: deps.logger,
+        oauthClient: deps.oauthClient ?? createSalesforceOAuthClient(deps.env),
+      }),
+      createClient: deps.deployClientFactory,
+      isCodeBusy: workspaceService.isCodeBusy,
+    }),
+  );
   const uploadDocuments = createProjectUploadMiddleware(deps.env);
 
   router.post(
@@ -141,6 +172,25 @@ export function createProjectRouter(deps: ProjectRouterDeps): Router {
     "/:projectId/user-stories/:storyId/reject",
     ...memberAccess,
     analysisController.rejectUserStory,
+  );
+  const storyPath = "/:projectId/user-stories/:storyId";
+  router.post(`${storyPath}/completion`, ...memberAccess, workspace.setCompleted);
+  router.get(`${storyPath}/workspace`, ...memberAccess, workspace.get);
+  router.post(`${storyPath}/workspace/records/generate`, ...memberAccess, workspace.generateRecords);
+  router.patch(`${storyPath}/workspace/records`, ...memberAccess, workspace.saveRecords);
+  router.post(`${storyPath}/workspace/tests/generate`, ...memberAccess, workspace.generateTests);
+  router.post(`${storyPath}/workspace/tests/run`, ...memberAccess, workspace.runTests);
+  router.delete(`${storyPath}/workspace/tests/:scenarioId`, ...memberAccess, workspace.deleteTest);
+  router.post(`${storyPath}/workspace/document/generate`, ...memberAccess, workspace.generateDocument);
+  router.get(`${storyPath}/deployment`, ...memberAccess, deployment.get);
+  router.post(`${storyPath}/deployment`, ...memberAccess, deployment.start);
+  router.patch(`${storyPath}/deployment/files/:artifactId`, ...memberAccess, deployment.setIncluded);
+  router.post(`${storyPath}/workspace/chat`, ...memberAccess, workspace.sendMessage);
+  router.delete(`${storyPath}/workspace/chat/:section`, ...memberAccess, workspace.clearChat);
+  router.post(
+    "/:projectId/technical-designs/:designId/reopen",
+    ...memberAccess,
+    analysisController.reopenTechnicalDesign,
   );
   router.post(
     "/:projectId/technical-designs/generate",

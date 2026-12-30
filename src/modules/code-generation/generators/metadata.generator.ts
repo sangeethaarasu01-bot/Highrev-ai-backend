@@ -2,28 +2,56 @@ import { z } from "zod";
 import type { ClaudeClient } from "../../organization-analysis/claude.client.js";
 import type { SalesforceComponentMapping } from "../../project-analysis/technical-design.types.js";
 import type { ArtifactAction, ArtifactKind, GeneratedFile, GeneratorContext } from "../code-generation.types.js";
-import { parseGeneratorJson } from "../generation-parse.js";
+import { generatorList, matchComponent, parseGeneratorJson, pick, pickDependencies, pickName, pickNotes, pickSource } from "../generation-parse.js";
 import { assertMetadataApiName, fileNameFor, packagePathFor, reuseStub } from "../salesforce-paths.js";
 
-const metadataResponseSchema = z.object({
-  files: z
-    .array(
-      z.object({
-        kind: z.enum(["custom_object", "custom_field", "validation_rule", "permission_set"]),
-        apiName: z.string().min(1).max(80),
-        parentObjectApiName: z.string().min(1).max(80).optional(),
-        xml: z.string().min(20).max(80_000),
-        dependencies: z.array(z.string().min(1).max(255)).max(40).default([]),
-        notes: z.string().max(2000).optional(),
-      }),
-    )
-    .max(40),
-});
+const KINDS: Record<string, string> = {
+  customobject: "custom_object",
+  object: "custom_object",
+  customfield: "custom_field",
+  newfield: "custom_field",
+  field: "custom_field",
+  validationrule: "validation_rule",
+  permissionset: "permission_set",
+};
+const kindOf = (value: string | undefined) => KINDS[(value ?? "").toLowerCase().replace(/[^a-z]/g, "")];
+
+const metadataResponseSchema = generatorList(
+  "files",
+  ["metadata", "components"],
+  z.object({
+    kind: z.enum(["custom_object", "custom_field", "validation_rule", "permission_set"]),
+    apiName: z.string().min(1).max(80),
+    parentObjectApiName: z.string().min(1).max(80).optional(),
+    xml: z.string().min(20).max(80_000),
+    dependencies: z.array(z.string()),
+    notes: z.string().optional(),
+  }),
+  40,
+  (item) => {
+    const xml = pickSource(item, "xml", "content", "source", "metadata");
+    const hint = pick(item, "kind", "type", "componentType");
+    const name = pickName(item, "apiName", "fullName", "name", "fileName")?.split(".") ?? [];
+    return {
+      kind: kindOf(hint) ?? kindOf(/<([A-Za-z]+)/.exec(xml ?? "")?.[1]) ?? hint,
+      apiName: name.pop(),
+      parentObjectApiName: pick(item, "parentObjectApiName", "parentObject", "objectApiName", "object")?.trim() ?? name.pop(),
+      xml,
+      dependencies: pickDependencies(item),
+      notes: pickNotes(item, "notes", "description"),
+    };
+  },
+);
 
 const SYSTEM = [
   "You generate Salesforce metadata XML for custom objects, custom fields, validation rules, and permission sets only.",
   "Custom objects and fields that are new must use the __c suffix.",
-  "XML must be well-formed and use the Metadata API namespace.",
+  'XML must be well-formed, use xmlns="http://soap.sforce.com/2006/04/metadata", and be deployable through the Metadata API.',
+  "Use the root element CustomObject, CustomField, ValidationRule, or PermissionSet. Put each custom field and validation rule in its own file with <fullName> first.",
+  "A new CustomObject needs deploymentStatus, label, nameField, pluralLabel, and sharingModel. A CustomField needs label and type plus the properties that type requires. A ValidationRule needs active, errorConditionFormula, and errorMessage. A PermissionSet needs label.",
+  "Keep each requested apiName and parentObjectApiName exactly.",
+  "Text fields need <length>. Number and Currency fields need <precision> and <scale>. Checkbox fields need <defaultValue>. Lookup fields need <referenceTo> and <relationshipName>.",
+  "Picklist fields use <valueSet><restricted>true</restricted><valueSetDefinition><sorted>false</sorted><value><fullName>A</fullName><default>false</default><label>A</label></value></valueSetDefinition></valueSet>.",
   "Do not generate Apex, LWC, or Flow. Do not invent existing org metadata.",
   "Return ONLY JSON: { files: [{ kind, apiName, parentObjectApiName?, xml, dependencies[], notes? }] }.",
 ].join(" ");
@@ -101,8 +129,11 @@ export async function generateMetadataArtifacts(input: {
     "Salesforce metadata generation",
   );
 
-  for (const file of parsed.files) {
-    const apiName = assertMetadataApiName(file.apiName);
+  const generated = parsed.files!;
+  for (const file of generated) {
+    const component = matchComponent(file.apiName, needed, generated.length === 1);
+    const apiName = assertMetadataApiName(component?.apiName ?? file.apiName);
+    const parentObjectApiName = component?.parentObjectApiName || file.parentObjectApiName;
     const action = input.actions.get(apiName) ?? "create";
     if (action === "reuse") {
       continue;
@@ -114,12 +145,12 @@ export async function generateMetadataArtifacts(input: {
       category: "metadata",
       kind: file.kind,
       apiName,
-      parentObjectApiName: file.parentObjectApiName,
+      parentObjectApiName,
       fileName: fileNameFor(file.kind, apiName),
       packagePath: packagePathFor({
         kind: file.kind,
         apiName,
-        parentObjectApiName: file.parentObjectApiName,
+        parentObjectApiName,
       }),
       language: "xml",
       content: file.xml,

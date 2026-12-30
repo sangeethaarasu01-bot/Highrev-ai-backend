@@ -56,6 +56,8 @@ const projectUserStorySchema = new Schema(
     editedAt: { type: Date },
     reviewedAt: { type: Date },
     reviewedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    completedAt: { type: Date },
+    completedBy: { type: Schema.Types.ObjectId, ref: "User" },
   },
   { timestamps: true },
 );
@@ -85,6 +87,8 @@ export type ProjectUserStoryDocument = HydratedDocument<{
   editedAt?: Date;
   reviewedAt?: Date;
   reviewedBy?: Types.ObjectId;
+  completedAt?: Date;
+  completedBy?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }>;

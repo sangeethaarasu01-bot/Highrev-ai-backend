@@ -2,30 +2,49 @@ import { z } from "zod";
 import type { ClaudeClient } from "../../organization-analysis/claude.client.js";
 import type { SalesforceComponentMapping } from "../../project-analysis/technical-design.types.js";
 import type { ArtifactAction, GeneratedFile, GeneratorContext } from "../code-generation.types.js";
-import { parseGeneratorJson } from "../generation-parse.js";
+import { generatorList, matchComponent, parseGeneratorJson, pickDependencies, pickName, pickNotes, pickSource } from "../generation-parse.js";
+import { parseXml } from "../../deployment/xml.js";
 import { assertLwcApiName, fileNameFor, lwcMetaXml, packagePathFor, reuseStub } from "../salesforce-paths.js";
 
-const lwcResponseSchema = z.object({
-  bundles: z
-    .array(
-      z.object({
-        developerName: z.string().min(1).max(40),
-        html: z.string().min(1).max(80_000),
-        js: z.string().min(1).max(80_000),
-        css: z.string().max(40_000).default(""),
-        xml: z.string().max(20_000).optional(),
-        dependencies: z.array(z.string().min(1).max(255)).max(40).default([]),
-        notes: z.string().max(2000).optional(),
-      }),
-    )
-    .max(10),
-});
+const lwcResponseSchema = generatorList(
+  "bundles",
+  ["files", "components", "lwcs", "lwc"],
+  z.object({
+    developerName: z.string().min(1).max(80),
+    html: z.string().min(1).max(80_000),
+    js: z.string().min(1).max(80_000),
+    css: z.string().max(40_000),
+    xml: z.string().max(20_000).optional(),
+    dependencies: z.array(z.string()),
+    notes: z.string().optional(),
+  }),
+  10,
+  (item) => ({
+    developerName: pickName(item, "developerName", "apiName", "name", "bundleName"),
+    html: pickSource(item, "html", "template", "markup"),
+    js: pickSource(item, "js", "javascript", "controller"),
+    css: pickSource(item, "css", "styles", "style") ?? "",
+    xml: pickSource(item, "xml", "meta", "metaXml", "jsMetaXml"),
+    dependencies: pickDependencies(item),
+    notes: pickNotes(item, "notes", "description"),
+  }),
+);
+
+function isBundleMeta(xml: string | undefined): xml is string {
+  if (!xml) return false;
+  try {
+    return parseXml(xml).name === "LightningComponentBundle";
+  } catch {
+    return false;
+  }
+}
 
 const SYSTEM = [
   "You generate Salesforce Lightning Web Component source only.",
   "Bundle names must start with a lowercase letter.",
-  "Return HTML, JavaScript, optional CSS, and js-meta XML. Do not invent existing org LWCs.",
-  "Return ONLY JSON: { bundles: [{ developerName, html, js, css, xml?, dependencies[], notes? }] }.",
+  "Keep the requested apiName exactly as developerName. Return compact HTML, JavaScript, and CSS that cover only the requirements. Do not invent existing org LWCs.",
+  "HTML must have one <template> root and use LWC syntax such as onclick={handleClick} and value={name}. Use lightning base components. Format every file over multiple lines. The js-meta XML is added for you.",
+  "Return ONLY JSON: { bundles: [{ developerName, html, js, css, dependencies[], notes? }] }.",
 ].join(" ");
 
 export async function generateLwcArtifacts(input: {
@@ -80,8 +99,11 @@ export async function generateLwcArtifacts(input: {
     "LWC generation",
   );
 
-  for (const bundle of parsed.bundles) {
-    const apiName = assertLwcApiName(bundle.developerName);
+  const bundles = parsed.bundles!;
+  for (const bundle of bundles) {
+    const apiName = assertLwcApiName(
+      matchComponent(bundle.developerName, needed, bundles.length === 1)?.apiName ?? bundle.developerName,
+    );
     const action = input.actions.get(apiName) ?? "create";
     if (action === "reuse") {
       continue;
@@ -117,7 +139,7 @@ export async function generateLwcArtifacts(input: {
         fileName: fileNameFor("lwc_xml", apiName),
         packagePath: packagePathFor({ kind: "lwc_xml", apiName }),
         language: "xml",
-        content: bundle.xml?.trim() || lwcMetaXml(apiName, input.context.apiVersion),
+        content: isBundleMeta(bundle.xml) ? bundle.xml : lwcMetaXml(apiName, input.context.apiVersion),
         action,
         dependencies: bundle.dependencies ?? [],
       },

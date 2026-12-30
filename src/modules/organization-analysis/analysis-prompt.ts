@@ -78,6 +78,12 @@ export function buildOrganizationAnalysisPrompt(input: {
 }
 
 export function extractJsonPayload(text: string): unknown {
+  // Valid JSON may itself contain Markdown code fences inside string values.
+  try {
+    return JSON.parse(text.trim());
+  } catch {
+    // Fall through to fence and brace extraction.
+  }
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = (fenced?.[1] ?? text).trim();
   try {

@@ -31,7 +31,8 @@ import {
 import { ProjectCodeGenerationJob } from "./models/project-code-generation-job.model.js";
 import { ProjectGeneratedArtifact } from "./models/project-generated-artifact.model.js";
 import { ProjectGeneratedArtifactVersion } from "./models/project-generated-artifact-version.model.js";
-import { buildPackageXml } from "./package-xml.js";
+import { buildPackageXml, deployableFiles } from "./package-xml.js";
+import { failStaleCodeGenerationJobs } from "./stale-jobs.js";
 import { createStoreZip } from "./zip-store.js";
 
 export type CodeGenerationServiceDeps = {
@@ -169,6 +170,7 @@ export function createCodeGenerationService(deps: CodeGenerationServiceDeps) {
       snapshots: await snapshotFingerprint(workspaceId, salesforceConnectionId),
     });
 
+    await failStaleCodeGenerationJobs({ workspaceId, projectId });
     const reusable = await ProjectCodeGenerationJob.findOne({
       workspaceId,
       projectId,
@@ -211,13 +213,17 @@ export function createCodeGenerationService(deps: CodeGenerationServiceDeps) {
     designId?: string,
   ) {
     await loadProject(userId, workspaceId, projectId);
-    const job = await ProjectCodeGenerationJob.findOne({
+    let job = await ProjectCodeGenerationJob.findOne({
       workspaceId,
       projectId,
       ...designScope("technicalDesignIds", designId),
     }).sort({
       createdAt: -1,
     });
+    if (job && (job.status === "pending" || job.status === "processing")) {
+      const { modifiedCount } = await failStaleCodeGenerationJobs({ workspaceId, projectId });
+      if (modifiedCount > 0) job = await ProjectCodeGenerationJob.findById(job._id);
+    }
     return job ? toPublicCodeGenerationJob(job) : null;
   }
 
@@ -362,30 +368,29 @@ export function createCodeGenerationService(deps: CodeGenerationServiceDeps) {
     designId?: string,
   ) {
     await loadProject(userId, workspaceId, projectId);
-    const artifacts = await ProjectGeneratedArtifact.find({
-      workspaceId,
-      projectId,
-      ...designScope("technicalDesignId", designId),
-      action: { $in: ["create", "propose_change"] },
-    }).sort({ packagePath: 1 });
+    const artifacts = deployableFiles(
+      await ProjectGeneratedArtifact.find({
+        workspaceId,
+        projectId,
+        ...designScope("technicalDesignId", designId),
+        action: { $in: ["create", "propose_change"] },
+      }).sort({ packagePath: 1 }),
+    );
     if (artifacts.length === 0) {
       throw new AppError("No generated Salesforce artifacts are available to download", 404);
     }
-    const files = artifacts.map((item) => ({
-      category: item.category,
-      kind: item.kind,
-      apiName: item.apiName,
-      parentObjectApiName: item.parentObjectApiName,
-      fileName: item.fileName,
-      packagePath: item.packagePath,
-      language: item.language,
-      content: item.content,
-      action: item.action,
-      dependencies: item.dependencies,
-    }));
-    const packageXml = buildPackageXml(files, deps.env.SALESFORCE_API_VERSION);
+    const apiVersion = deps.env.SALESFORCE_API_VERSION;
+    const packageXml = buildPackageXml(artifacts, apiVersion);
     const zip = createStoreZip([
       { path: "manifest/package.xml", content: packageXml },
+      {
+        path: "sfdx-project.json",
+        content: `${JSON.stringify(
+          { packageDirectories: [{ path: "force-app", default: true }], sourceApiVersion: apiVersion },
+          null,
+          2,
+        )}\n`,
+      },
       ...artifacts.map((item) => ({
         path: item.packagePath,
         content: item.content,

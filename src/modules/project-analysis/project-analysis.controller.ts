@@ -441,6 +441,25 @@ export function createProjectAnalysisController(
       }
     },
 
+    reopenTechnicalDesign: async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!req.authUserId) throw new Error("Missing auth user");
+        const { workspaceId } = projectWorkspaceQuerySchema.parse(req.query);
+        const { projectId } = projectIdParamSchema.parse({
+          projectId: normalizeParam(req.params.projectId),
+        });
+        const design = await service.reopenTechnicalDesign(
+          req.authUserId,
+          workspaceId,
+          projectId,
+          String(normalizeParam(req.params.designId) ?? ""),
+        );
+        sendSuccess(res, { design }, { message: "Technical design reopened" });
+      } catch (error) {
+        next(error);
+      }
+    },
+
     rejectTechnicalDesign: async (req: Request, res: Response, next: NextFunction) => {
       try {
         if (!req.authUserId) throw new Error("Missing auth user");

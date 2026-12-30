@@ -1,6 +1,7 @@
 import type { DatabaseConnectionState } from "../src/database/mongoose.js";
 import { parseEnv, resetEnvCache, type Env } from "../src/config/env.js";
 import { createApp } from "../src/app.js";
+import type { SalesforceDeployClientFactory } from "../src/modules/deployment/salesforce-deploy.client.js";
 import { createLogger } from "../src/utils/logger.js";
 import type { Express } from "express";
 import type request from "supertest";
@@ -30,6 +31,7 @@ type CreateTestAppOptions = {
     accessToken: string;
   }) => SalesforceToolingClient;
   salesforceSourceCodeStorage?: SourceCodeStorage;
+  salesforceDeployClientFactory?: SalesforceDeployClientFactory;
   salesforceMetadataApiClientFactory?: (input: {
     instanceUrl: string;
     accessToken: string;
@@ -61,6 +63,7 @@ export function createTestApp(
       "salesforceRestClientFactory" in options ||
       "salesforceToolingClientFactory" in options ||
       "salesforceSourceCodeStorage" in options ||
+      "salesforceDeployClientFactory" in options ||
       "salesforceMetadataApiClientFactory" in options ||
       "salesforceSecurityClientFactory" in options ||
       "claudeClientFactory" in options ||
@@ -85,6 +88,11 @@ export function createTestApp(
       normalized.salesforceMetadataApiClientFactory ??
       (() => createMockSalesforceMetadataApiClient()),
     salesforceSecurityClientFactory: normalized.salesforceSecurityClientFactory,
+    salesforceDeployClientFactory:
+      normalized.salesforceDeployClientFactory ??
+      (() => {
+        throw new Error("Salesforce deployment is not mocked in this test");
+      }),
     claudeClientFactory: normalized.claudeClientFactory,
     projectDocumentStorage: normalized.projectDocumentStorage,
   });

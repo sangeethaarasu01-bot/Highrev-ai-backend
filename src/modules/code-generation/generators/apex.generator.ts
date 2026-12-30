@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ClaudeClient } from "../../organization-analysis/claude.client.js";
 import type { SalesforceComponentMapping } from "../../project-analysis/technical-design.types.js";
 import type { GeneratedFile, GeneratorContext } from "../code-generation.types.js";
-import { parseGeneratorJson } from "../generation-parse.js";
+import { generatorList, parseGeneratorJson, pick, pickDependencies, pickName, pickNotes, pickSource } from "../generation-parse.js";
 import {
   apexClassMetaXml,
   apexTriggerMetaXml,
@@ -13,24 +13,43 @@ import {
 } from "../salesforce-paths.js";
 import type { ArtifactAction } from "../code-generation.types.js";
 
-const apexResponseSchema = z.object({
-  files: z
-    .array(
-      z.object({
-        apiName: z.string().min(1).max(80),
-        kind: z.enum(["apex_class", "apex_trigger", "apex_test"]),
-        source: z.string().min(1).max(200_000),
-        dependencies: z.array(z.string().min(1).max(255)).max(40).default([]),
-        notes: z.string().max(2000).optional(),
-      }),
-    )
-    .max(20),
-});
+function apexKind(kind: string | undefined, source: string | undefined) {
+  const hint = (kind ?? "").toLowerCase();
+  const code = source ?? "";
+  if (/^\s*trigger\s+\w+\s+on\s/im.test(code)) return "apex_trigger";
+  if (hint.includes("trigger") && !/\bclass\s+\w+/i.test(code)) return "apex_trigger";
+  if (hint.includes("test") || /^\s*@istest/im.test(code)) return "apex_test";
+  return source || hint ? "apex_class" : undefined;
+}
+
+const apexResponseSchema = generatorList(
+  "files",
+  ["classes", "apex", "components"],
+  z.object({
+    apiName: z.string().min(1).max(80),
+    kind: z.enum(["apex_class", "apex_trigger", "apex_test"]),
+    source: z.string().min(1).max(200_000),
+    dependencies: z.array(z.string()),
+    notes: z.string().optional(),
+  }),
+  40,
+  (item) => {
+    const source = pickSource(item, "source", "code", "content", "body");
+    return {
+      apiName: pickName(item, "apiName", "name", "fileName"),
+      kind: apexKind(pick(item, "kind", "type"), source),
+      source,
+      dependencies: pickDependencies(item),
+      notes: pickNotes(item, "notes", "description"),
+    };
+  },
+);
 
 const SYSTEM = [
   "You generate Salesforce Apex source only. No markdown.",
   "Follow Salesforce naming rules. Classes and triggers start with a letter and use alphanumeric or underscore characters.",
   "Include a test class for each new Apex class. Tests must use @IsTest.",
+  "Keep the requested apiName exactly. Class names are at most 40 characters. Write compact, multi-line code that covers only the requirements, with @AuraEnabled static methods when an LWC in the design calls the class.",
   "Do not invent existing org components. Do not deploy. Do not include destructive DML against production data.",
   "Return ONLY JSON: { files: [{ apiName, kind (apex_class|apex_trigger|apex_test), source, dependencies[], notes? }] }.",
 ].join(" ");
@@ -97,7 +116,7 @@ export async function generateApexArtifacts(input: {
     "Apex generation",
   );
 
-  for (const file of parsed.files) {
+  for (const file of parsed.files!) {
     const apiName = assertApexApiName(file.apiName);
     const action = input.actions.get(apiName) ?? "create";
     if (action === "reuse") {

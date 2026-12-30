@@ -38,6 +38,7 @@ import { Project } from "../../modules/projects/project.model.js";
 import { ProjectDocumentExtraction } from "../../modules/project-analysis/models/project-document-extraction.model.js";
 import { ProjectRequirementAnalysis } from "../../modules/project-analysis/models/project-requirement-analysis.model.js";
 import { ProjectStoryGeneration } from "../../modules/project-analysis/models/project-story-generation.model.js";
+import { StoryWorkspace } from "../../modules/story-workspace/story-workspace.model.js";
 import { ProjectUserStory } from "../../modules/project-analysis/models/project-user-story.model.js";
 import { ProjectTechnicalDesignJob } from "../../modules/project-analysis/models/project-technical-design-job.model.js";
 import { ProjectTechnicalDesign } from "../../modules/project-analysis/models/project-technical-design.model.js";
@@ -89,6 +90,7 @@ export function getRegisteredModels() {
     ProjectRequirementAnalysis,
     ProjectStoryGeneration,
     ProjectUserStory,
+    StoryWorkspace,
     ProjectTechnicalDesignJob,
     ProjectTechnicalDesign,
     ProjectTechnicalDesignVersion,

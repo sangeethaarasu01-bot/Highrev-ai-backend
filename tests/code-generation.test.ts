@@ -7,6 +7,8 @@ import { ProjectRequirementAnalysis } from "../src/modules/project-analysis/mode
 import { ProjectStoryGeneration } from "../src/modules/project-analysis/models/project-story-generation.model.js";
 import { ProjectUserStory } from "../src/modules/project-analysis/models/project-user-story.model.js";
 import { ProjectTechnicalDesign } from "../src/modules/project-analysis/models/project-technical-design.model.js";
+import { formatSource } from "../src/modules/code-generation/format-source.js";
+import { ProjectCodeGenerationJob } from "../src/modules/code-generation/models/project-code-generation-job.model.js";
 import { ProjectGeneratedArtifact } from "../src/modules/code-generation/models/project-generated-artifact.model.js";
 import { ProjectGeneratedArtifactVersion } from "../src/modules/code-generation/models/project-generated-artifact-version.model.js";
 import { MetadataExtractionJob } from "../src/modules/salesforce/metadata/models/metadata-extraction-job.model.js";
@@ -273,6 +275,16 @@ async function seedApprovedDesign(input: {
   });
   return { project, story, design };
 }
+
+describe("formatSource", () => {
+  it("lays out single-line files and leaves formatted ones alone", () => {
+    const xml = `<CustomField><fullName>A__c</fullName><label>${"x".repeat(80)}</label><valueSet><sorted>false</sorted></valueSet></CustomField>`;
+    expect(formatSource(xml, "xml")).toContain("\n    <valueSet>\n        <sorted>false</sorted>\n    </valueSet>\n</CustomField>");
+    const js = `import { LightningElement } from 'lwc'; export default class A extends LightningElement { run() { for (let i = 0; i < 2; i++) { log('a;b'); } } }`;
+    expect(formatSource(js, "javascript")).toContain("    run() {\n        for (let i = 0; i < 2; i++) {\n            log('a;b');\n        }\n    }\n}");
+    expect(formatSource(APEX_JSON.files[0]!.source, "apex")).toBe(APEX_JSON.files[0]!.source);
+  });
+});
 
 describe("Salesforce code generation", () => {
   beforeAll(async () => {
@@ -543,6 +555,65 @@ describe("Salesforce code generation", () => {
     expect(after.body.data.artifact.version).toBe(2);
     expect(after.body.data.versions).toHaveLength(1);
     expect(await ProjectGeneratedArtifactVersion.countDocuments({ artifactId: created.id })).toBe(1);
+  });
+
+  it("keeps partial results, tolerates loose output, and retries only what failed", async () => {
+    const calls: string[] = [];
+    let lwcWorks = false;
+    const base = mockClaude();
+    const app = createTestApp(() => "connected", {
+      projectDocumentStorage: createMemoryProjectDocumentStorage(),
+      claudeClientFactory: () =>
+        mockClaude({
+          async completeJson(input) {
+            calls.push(/\n\nGenerate (\w+)/.exec(input.user)![1]!);
+            if (input.user.includes("Generate LWC bundles only") && !lwcWorks) throw new Error("boom");
+            if (input.user.includes("Generate Salesforce metadata XML only")) {
+              const file = METADATA_JSON.files[0]!;
+              return JSON.stringify({
+                files: [{ kind: "CustomField", apiName: "Quote.Billing_Frequency__c", content: file.xml, notes: null, dependencies: null }],
+              });
+            }
+            if (input.user.includes("Generate Apex only")) {
+              return JSON.stringify({
+                files: APEX_JSON.files.map((file) => ({ name: `${file.apiName}.cls`, code: file.source })),
+              });
+            }
+            return base.completeJson(input);
+          },
+        }),
+    });
+    const agent = request.agent(app);
+    await registerAndLogin(agent, `cg-partial-${Date.now()}`);
+    const workspaceId = (await withOrigin(agent.post("/api/workspaces")).send({ name: "Partial" })).body.data.workspace.id as string;
+    const userId = (await agent.get("/api/auth/me")).body.data.user.id as string;
+    const seeded = await seedApprovedDesign({ workspaceId, userId });
+    const url = `/api/projects/${seeded.project._id.toString()}/code-generation/generate?workspaceId=${workspaceId}`;
+    const load = async () => (await agent.get(url)).body.data.job;
+
+    const stuck = await ProjectCodeGenerationJob.create({
+      workspaceId,
+      projectId: seeded.project._id,
+      createdBy: userId,
+      status: "processing",
+      sourceFingerprint: "old",
+      technicalDesignIds: [seeded.design._id],
+    });
+    await ProjectCodeGenerationJob.collection.updateOne({ _id: stuck._id }, { $set: { updatedAt: new Date(0) } });
+    expect(await load()).toMatchObject({ status: "failed", errorCode: "CODE_GENERATION_INTERRUPTED" });
+
+    await withOrigin(agent.post(url)).send({});
+    expect((await waitFor(load, "completed_with_errors")).errorMessage).toBe("Lightning web components: boom");
+    expect(calls.filter((call) => call === "LWC")).toHaveLength(2);
+    const saved = await ProjectGeneratedArtifact.find({ projectId: seeded.project._id });
+    expect(saved.find((item) => item.kind === "custom_field")?.parentObjectApiName).toBe("Quote");
+    expect(saved.find((item) => item.kind === "apex_test")?.apiName).toBe("QuoteSubscriptionServiceTest");
+
+    calls.length = 0;
+    lwcWorks = true;
+    await withOrigin(agent.post(url)).send({});
+    expect(await waitFor(load, "completed")).toMatchObject({ artifactCount: saved.length + 4 });
+    expect(calls).toEqual(["LWC"]);
   });
 
   it("fails invalid AI JSON and isolates tenants", async () => {

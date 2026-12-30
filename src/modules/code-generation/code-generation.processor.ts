@@ -19,8 +19,11 @@ import { ProjectUserStory } from "../project-analysis/models/project-user-story.
 import {
   buildSalesforceComponentInventory,
   emptySalesforceComponentInventory,
-  serializeInventoryForPrompt,
 } from "../project-analysis/salesforce-component-inventory.js";
+import type {
+  SalesforceComponentInventory,
+  TechnicalDesignResult,
+} from "../project-analysis/technical-design.types.js";
 import { ProjectCodeGenerationJob } from "./models/project-code-generation-job.model.js";
 import { ProjectGeneratedArtifact } from "./models/project-generated-artifact.model.js";
 import { ProjectGeneratedArtifactVersion } from "./models/project-generated-artifact-version.model.js";
@@ -32,7 +35,86 @@ import { generateApexArtifacts } from "./generators/apex.generator.js";
 import { generateLwcArtifacts } from "./generators/lwc.generator.js";
 import { generateFlowArtifacts } from "./generators/flow.generator.js";
 import { generateMetadataArtifacts } from "./generators/metadata.generator.js";
-import type { GeneratedFile } from "./code-generation.types.js";
+import { formatSource } from "./format-source.js";
+import { HEARTBEAT_MS } from "./stale-jobs.js";
+import type { ArtifactCategory, GeneratedFile } from "./code-generation.types.js";
+
+const GENERATORS: Array<{ category: ArtifactCategory; label: string; generate: typeof generateApexArtifacts }> = [
+  { category: "apex", label: "Apex", generate: generateApexArtifacts },
+  { category: "lwc", label: "Lightning web components", generate: generateLwcArtifacts },
+  { category: "flow", label: "Flows", generate: generateFlowArtifacts },
+  { category: "metadata", label: "Metadata", generate: generateMetadataArtifacts },
+];
+
+const ATTEMPTS = 2;
+const MAX_DESIGN_CHARS = 16_000;
+
+/** Only the org metadata that the design mentions, so prompts stay small and relevant. */
+function relevantInventory(inventory: SalesforceComponentInventory, design: TechnicalDesignResult) {
+  const text = JSON.stringify([design.components, design.implementationApproach]).toLowerCase();
+  const mentioned = new Set(text.match(/[a-z][a-z0-9_]*/g) ?? []);
+  const has = (name: string | undefined) => Boolean(name && mentioned.has(name.toLowerCase()));
+  const objects = inventory.objects.filter((item) => has(item.apiName)).slice(0, 8);
+  const fields: Record<string, string[]> = {};
+  for (const object of objects) {
+    fields[object.apiName] = inventory.fields
+      .filter((field) => field.objectApiName === object.apiName)
+      .sort((a, b) => Number(has(b.apiName) || b.required) - Number(has(a.apiName) || a.required))
+      .slice(0, 30)
+      .map((field) => `${field.apiName} (${field.dataType}${field.required ? ", required" : ""})`);
+  }
+  return JSON.stringify({
+    fields,
+    apexClasses: inventory.apexClasses.filter((item) => has(item.name)).map((item) => item.name),
+    apexTriggers: inventory.apexTriggers.filter((item) => has(item.name) || has(item.relatedObject)).slice(0, 10),
+    flows: inventory.flows.filter((item) => has(item.apiName) || has(item.triggerObject)).slice(0, 10),
+    lwcBundles: inventory.lwcBundles.filter((item) => has(item.developerName)).map((item) => item.developerName),
+  });
+}
+
+function designForPrompt(design: TechnicalDesignResult) {
+  const full = JSON.stringify({
+    storyId: design.storyId,
+    components: design.components,
+    implementationApproach: design.implementationApproach,
+    acceptanceCriteriaMappings: design.acceptanceCriteriaMappings,
+    assumptions: design.assumptions,
+  });
+  if (full.length <= MAX_DESIGN_CHARS) return full;
+  const clip = (value: string | undefined, max: number) => (value ?? "").slice(0, max);
+  const approach = design.implementationApproach;
+  return JSON.stringify({
+    storyId: design.storyId,
+    components: design.components.map((item) => ({
+      componentType: item.componentType,
+      apiName: item.apiName,
+      parentObjectApiName: item.parentObjectApiName,
+      rationale: clip(item.rationale, 200),
+    })),
+    implementationApproach: {
+      summary: clip(approach.summary, 1500),
+      whatNeedsToBeImplemented: clip(approach.whatNeedsToBeImplemented, 3000),
+      securityConsiderations: approach.securityConsiderations?.slice(0, 5),
+      governorLimitConsiderations: approach.governorLimitConsiderations?.slice(0, 5),
+    },
+    acceptanceCriteriaMappings: (design.acceptanceCriteriaMappings ?? []).slice(0, 10).map((item) => ({
+      criterion: clip(item.criterion, 200),
+      technicalImplementation: clip(item.technicalImplementation, 400),
+    })),
+  });
+}
+
+/** Retries once, since a second attempt often succeeds after a timeout or malformed output. */
+async function withRetry<T>(work: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      const status = error instanceof AppError ? error.statusCode : 500;
+      if (attempt >= ATTEMPTS || status === 401 || status === 429) throw error;
+    }
+  }
+}
 
 export type CodeGenerationProcessorDeps = {
   env: Env;
@@ -233,8 +315,9 @@ export function createCodeGenerationProcessor(deps: CodeGenerationProcessorDeps)
             maxTokens: 12_000,
           });
 
-      const inventoryJson = serializeInventoryForPrompt(inventory, 8_000);
+      const apexSnapshotId = inventory.snapshotRefs.find((item) => item.snapshotKind === "apex_metadata")?.snapshotId;
       let artifactCount = 0;
+      let requested = 0;
       let failures = 0;
       let lastError: string | undefined;
 
@@ -257,39 +340,33 @@ export function createCodeGenerationProcessor(deps: CodeGenerationProcessorDeps)
           ]),
         );
 
-        const existingApex = await SalesforceApexSourceCode.find({
-          workspaceId: job.workspaceId,
-        })
-          .select("+body componentType salesforceId")
-          .limit(20)
-          .lean();
-        const sourceIds = existingApex.map((item) => item.salesforceId);
-        const [classMeta, triggerMeta] = await Promise.all([
-          sourceIds.length
-            ? SalesforceApexClassMetadata.find({
-                workspaceId: job.workspaceId,
-                salesforceId: { $in: sourceIds },
-              })
-                .select("name salesforceId")
-                .lean()
-            : [],
-          sourceIds.length
-            ? SalesforceApexTriggerMetadata.find({
-                workspaceId: job.workspaceId,
-                salesforceId: { $in: sourceIds },
-              })
-                .select("name salesforceId")
-                .lean()
-            : [],
-        ]);
-        const nameBySalesforceId = new Map(
-          [...classMeta, ...triggerMeta].map((item) => [item.salesforceId, item.name]),
-        );
-        const originalByApiName = new Map(
-          existingApex
-            .filter((item) => nameBySalesforceId.get(item.salesforceId) && item.body)
-            .map((item) => [nameBySalesforceId.get(item.salesforceId)!, item.body] as const),
-        );
+        const apexComponents = componentsForCategory(design.result, "apex");
+        const existingNames = apexComponents
+          .filter((item) => actions.get(item.apiName) !== "create")
+          .map((item) => item.apiName);
+        const originalByApiName = new Map<string, string>();
+        if (apexSnapshotId && existingNames.length > 0) {
+          const filter = { snapshotId: apexSnapshotId, name: { $in: existingNames } };
+          const [classMeta, triggerMeta] = await Promise.all([
+            SalesforceApexClassMetadata.find(filter).select("name salesforceId").lean(),
+            SalesforceApexTriggerMetadata.find(filter).select("name salesforceId").lean(),
+          ]);
+          const nameBySalesforceId = new Map(
+            [...classMeta, ...triggerMeta].map((item) => [item.salesforceId, item.name]),
+          );
+          const sources = await SalesforceApexSourceCode.find({
+            workspaceId: job.workspaceId,
+            snapshotId: apexSnapshotId,
+            salesforceId: { $in: [...nameBySalesforceId.keys()] },
+          })
+            .select("+body salesforceId")
+            .lean();
+          for (const source of sources) {
+            const name = nameBySalesforceId.get(source.salesforceId);
+            if (name && source.body) originalByApiName.set(name, source.body);
+          }
+        }
+        const changed = [...originalByApiName].filter(([name]) => actions.get(name) === "propose_change");
 
         const context = {
           projectName: project.projectName,
@@ -300,108 +377,77 @@ export function createCodeGenerationProcessor(deps: CodeGenerationProcessorDeps)
             statement: story.statement,
             acceptanceCriteria: story.acceptanceCriteria,
           }),
-          designJson: JSON.stringify({
-            storyId: design.result.storyId,
-            components: design.result.components,
-            implementationApproach: design.result.implementationApproach,
-            acceptanceCriteriaMappings: design.result.acceptanceCriteriaMappings,
-            assumptions: design.result.assumptions,
-          }),
-          inventoryJson,
+          designJson: designForPrompt(design.result),
+          inventoryJson: relevantInventory(inventory, design.result),
           existingSourceJson:
-            existingApex.length > 0
-              ? JSON.stringify(
-                  existingApex.map((item) => ({
-                    apiName: nameBySalesforceId.get(item.salesforceId),
-                    componentType: item.componentType,
-                    salesforceId: item.salesforceId,
-                    bodyPreview: item.body?.slice(0, 4000),
-                  })),
-                )
+            changed.length > 0
+              ? JSON.stringify(changed.map(([apiName, body]) => ({ apiName, bodyPreview: body.slice(0, 8000) })))
               : undefined,
           apiVersion: deps.env.SALESFORCE_API_VERSION,
         };
 
-        const files: GeneratedFile[] = [];
-        try {
-          const apexComponents = componentsForCategory(design.result, "apex");
-          if (apexComponents.length > 0) {
-            files.push(
-              ...(await generateApexArtifacts({
-                client,
-                context,
-                components: apexComponents,
-                actions,
-              })),
-            );
-          }
-          const lwcComponents = componentsForCategory(design.result, "lwc");
-          if (lwcComponents.length > 0) {
-            files.push(
-              ...(await generateLwcArtifacts({
-                client,
-                context,
-                components: lwcComponents,
-                actions,
-              })),
-            );
-          }
-          const flowComponents = componentsForCategory(design.result, "flow");
-          if (flowComponents.length > 0) {
-            files.push(
-              ...(await generateFlowArtifacts({
-                client,
-                context,
-                components: flowComponents,
-                actions,
-              })),
-            );
-          }
-          const metadataComponents = componentsForCategory(design.result, "metadata");
-          if (metadataComponents.length > 0) {
-            files.push(
-              ...(await generateMetadataArtifacts({
-                client,
-                context,
-                components: metadataComponents,
-                actions,
-              })),
-            );
-          }
+        // A retry after a partial failure only fills in what is missing.
+        const done = job.forceRegenerate
+          ? []
+          : await ProjectGeneratedArtifact.find({
+              workspaceId: job.workspaceId,
+              projectId: job.projectId,
+              technicalDesignId: design._id,
+              sourceFingerprint: job.sourceFingerprint,
+            }).select("category");
+        artifactCount += done.length;
+        const finished = new Set(done.map((item) => item.category));
+        const errors: string[] = [];
 
-          for (const file of files) {
-            if (file.action === "propose_change" && !file.originalContent) {
-              file.originalContent = originalByApiName.get(file.apiName);
+        // Categories run side by side and each is saved as soon as it is ready.
+        await Promise.all(
+          GENERATORS.map(async ({ category, label, generate }) => {
+            const components = componentsForCategory(design.result, category);
+            requested += components.length;
+            if (components.length === 0 || finished.has(category)) return;
+            try {
+              const files = await withRetry(() => generate({ client, context, components, actions }));
+              for (const file of files) {
+                file.content = formatSource(file.content, file.language);
+                if (file.action === "propose_change" && !file.originalContent) {
+                  file.originalContent = originalByApiName.get(file.apiName);
+                }
+              }
+              const saved = await persistFiles({
+                jobId: job._id.toString(),
+                workspaceId: job.workspaceId,
+                projectId: job.projectId,
+                userStoryId: story._id,
+                technicalDesignId: design._id,
+                storyId: story.storyId,
+                files,
+                sourceFingerprint: job.sourceFingerprint,
+                modelId: selected.model,
+                provider: selected.provider,
+                forceRegenerate: job.forceRegenerate,
+              });
+              artifactCount += saved;
+              await ProjectCodeGenerationJob.updateOne({ _id: job._id }, { $set: { artifactCount } });
+            } catch (error) {
+              const message = redactSecrets(
+                error instanceof Error ? error.message : "Code generation failed",
+                [selected.apiKey],
+              );
+              errors.push(`${label}: ${message}`);
+              deps.logger?.error(
+                { jobId, storyId: story.storyId, category, error: message },
+                "Code generation failed for design",
+              );
             }
-          }
-
-          artifactCount += await persistFiles({
-            jobId: job._id.toString(),
-            workspaceId: job.workspaceId,
-            projectId: job.projectId,
-            userStoryId: story._id,
-            technicalDesignId: design._id,
-            storyId: story.storyId,
-            files,
-            sourceFingerprint: job.sourceFingerprint,
-            modelId: selected.model,
-            provider: selected.provider,
-            forceRegenerate: job.forceRegenerate,
-          });
-        } catch (error) {
-          failures += 1;
-          lastError = redactSecrets(
-            error instanceof Error ? error.message : "Code generation failed",
-            [selected.apiKey],
-          );
-          deps.logger?.error(
-            { jobId, storyId: story.storyId, error: lastError },
-            "Code generation failed for design",
-          );
+          }),
+        );
+        if (errors.length > 0) {
+          failures += errors.length;
+          lastError = errors.join("; ");
         }
       }
 
-      if (artifactCount === 0) {
+      if (artifactCount === 0 && (failures > 0 || requested > 0)) {
         throw new AppError(lastError ?? "Code generation failed", 502);
       }
 
@@ -433,5 +479,20 @@ export function createCodeGenerationProcessor(deps: CodeGenerationProcessorDeps)
     }
   }
 
-  return { run };
+  return {
+    async run(jobId: string) {
+      const heartbeat = setInterval(() => {
+        void ProjectCodeGenerationJob.collection.updateOne(
+          { _id: new mongoose.Types.ObjectId(jobId), status: "processing" },
+          { $set: { updatedAt: new Date() } },
+        ).catch(() => undefined);
+      }, HEARTBEAT_MS);
+      heartbeat.unref();
+      try {
+        await run(jobId);
+      } finally {
+        clearInterval(heartbeat);
+      }
+    },
+  };
 }
