@@ -1,16 +1,20 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { Types } from "mongoose";
-import { resetEnvCache } from "../src/config/env.js";
+import { parseEnv, resetEnvCache } from "../src/config/env.js";
 import { SalesforceConnection } from "../src/modules/salesforce/salesforce-connection.model.js";
 import { SalesforceMetadataSnapshot } from "../src/modules/salesforce/metadata/models/salesforce-metadata-snapshot.model.js";
 import { SalesforceObjectMetadata } from "../src/modules/salesforce/metadata/models/salesforce-object-metadata.model.js";
 import { MetadataExtractionJob } from "../src/modules/salesforce/metadata/models/metadata-extraction-job.model.js";
 import { OrganizationAnalysisFinding } from "../src/modules/organization-analysis/models/organization-analysis-finding.model.js";
+import { OrganizationAnalysisJob } from "../src/modules/organization-analysis/models/organization-analysis-job.model.js";
+import { createOrganizationAnalysisProcessor } from "../src/modules/organization-analysis/organization-analysis.processor.js";
 import { clearDatabase, startMemoryDatabase, stopMemoryDatabase } from "./db.js";
 import { createTestApp, withOrigin } from "./helpers.js";
 import type { ClaudeClient } from "../src/modules/organization-analysis/claude.client.js";
 import { encryptField } from "../src/utils/field-encryption.js";
+import { SAMPLE_ANALYSIS_RESPONSE, jsonHeaders } from "./analysis-fixtures.js";
+import { OPENROUTER_CHAT_COMPLETIONS_URL } from "../src/modules/organization-analysis/openrouter.client.js";
 
 async function waitForAnalysisJob(
   agent: request.SuperAgentTest,
@@ -41,6 +45,10 @@ describe("Organization analysis", () => {
 
   beforeEach(async () => {
     await clearDatabase();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   async function registerLoginCreateWorkspace(agent: request.SuperAgentTest) {
@@ -91,6 +99,9 @@ describe("Organization analysis", () => {
               },
             ],
           };
+        },
+        async completeJson() {
+          throw new Error("completeJson should not be called");
         },
       } satisfies ClaudeClient);
 
@@ -186,6 +197,7 @@ describe("Organization analysis", () => {
     );
     expect(job.findingCount).toBe(1);
     expect(job.analysisStatus).toBe("incomplete");
+    expect(job.modelId).toBe("claude-sonnet-4-20250514");
 
     const findings = await OrganizationAnalysisFinding.find({
       analysisJobId: job.id,
@@ -265,5 +277,173 @@ describe("Organization analysis", () => {
       .get("/api/organization-analysis/jobs")
       .query({ workspaceId: workspaceA });
     expect(response.status).toBe(403);
+  });
+
+  it("runs analysis through OpenRouter when AI_PROVIDER=openrouter", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe(OPENROUTER_CHAT_COMPLETIONS_URL);
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe("test-openrouter-model");
+      expect(body.messages[0].role).toBe("system");
+      expect(body.messages[1].content).toContain("SampleObj__c");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe("Bearer test-openrouter-key");
+      return {
+        ok: true,
+        status: 200,
+        headers: jsonHeaders(),
+        json: async () => ({
+          choices: [
+            { message: { content: JSON.stringify(SAMPLE_ANALYSIS_RESPONSE) } },
+          ],
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    resetEnvCache();
+    const app = createTestApp(() => "connected", {
+      envOverrides: {
+        AI_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "test-openrouter-key",
+        OPENROUTER_MODEL: "test-openrouter-model",
+      },
+    });
+    const agent = request.agent(app);
+    const workspaceId = await registerLoginCreateWorkspace(agent);
+    const me = await agent.get("/api/auth/me");
+    const key = process.env.SALESFORCE_TOKEN_ENCRYPTION_KEY!;
+    const connection = await SalesforceConnection.create({
+      workspaceId,
+      connectedBy: me.body.data.user.id,
+      salesforceOrgId: "00DMOCKORG000003",
+      salesforceUserId: "005MOCKUSER00003",
+      organizationName: "Mock Salesforce Org",
+      username: "mock.user@example.com",
+      email: "mock.user@example.com",
+      instanceUrl: "https://example.my.salesforce.com",
+      accessTokenEncrypted: encryptField("mock-access-token", key),
+      refreshTokenEncrypted: encryptField("mock-refresh-token", key),
+      connectionStatus: "active",
+      environment: "production",
+      lastConnectedAt: new Date(),
+    });
+    await seedObjectSnapshot(
+      workspaceId,
+      connection._id,
+      new Types.ObjectId(me.body.data.user.id),
+    );
+
+    const start = await withOrigin(
+      agent.post("/api/organization-analysis/start").query({ workspaceId }),
+    ).send({
+      workspaceId,
+      salesforceConnectionId: connection._id.toString(),
+    });
+    expect(start.status).toBe(202);
+    const job = await waitForAnalysisJob(
+      agent,
+      workspaceId,
+      start.body.data.job.id,
+      "completed",
+    );
+    expect(job.modelId).toBe("test-openrouter-model");
+    expect(job.findingCount).toBe(1);
+    const findings = await OrganizationAnalysisFinding.find({
+      analysisJobId: job.id,
+    });
+    expect(findings[0]?.componentApiName).toBe("SampleObj__c");
+    expect(fetchMock).toHaveBeenCalled();
+    expect(JSON.stringify(job)).not.toContain("test-openrouter-key");
+  });
+
+  it("keeps Anthropic compatible when AI_PROVIDER=anthropic", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("https://api.anthropic.com/v1/messages");
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe("claude-sonnet-4-20250514");
+      return {
+        ok: true,
+        status: 200,
+        headers: jsonHeaders(),
+        json: async () => ({
+          content: [
+            { type: "text", text: JSON.stringify(SAMPLE_ANALYSIS_RESPONSE) },
+          ],
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    resetEnvCache();
+    const app = createTestApp(() => "connected", {
+      envOverrides: {
+        AI_PROVIDER: "anthropic",
+        ANTHROPIC_API_KEY: "test-anthropic-key",
+        ANTHROPIC_MODEL: "claude-sonnet-4-20250514",
+      },
+    });
+    const agent = request.agent(app);
+    const workspaceId = await registerLoginCreateWorkspace(agent);
+    const me = await agent.get("/api/auth/me");
+    const key = process.env.SALESFORCE_TOKEN_ENCRYPTION_KEY!;
+    const connection = await SalesforceConnection.create({
+      workspaceId,
+      connectedBy: me.body.data.user.id,
+      salesforceOrgId: "00DMOCKORG000004",
+      salesforceUserId: "005MOCKUSER00004",
+      organizationName: "Mock Salesforce Org",
+      username: "mock.user@example.com",
+      email: "mock.user@example.com",
+      instanceUrl: "https://example.my.salesforce.com",
+      accessTokenEncrypted: encryptField("mock-access-token", key),
+      refreshTokenEncrypted: encryptField("mock-refresh-token", key),
+      connectionStatus: "active",
+      environment: "production",
+      lastConnectedAt: new Date(),
+    });
+    await seedObjectSnapshot(
+      workspaceId,
+      connection._id,
+      new Types.ObjectId(me.body.data.user.id),
+    );
+
+    const start = await withOrigin(
+      agent.post("/api/organization-analysis/start").query({ workspaceId }),
+    ).send({
+      workspaceId,
+      salesforceConnectionId: connection._id.toString(),
+    });
+    const job = await waitForAnalysisJob(
+      agent,
+      workspaceId,
+      start.body.data.job.id,
+      "completed",
+    );
+    expect(job.modelId).toBe("claude-sonnet-4-20250514");
+    expect(job.findingCount).toBe(1);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("marks the job failed when OpenRouter credentials are missing at runtime", async () => {
+    const env = parseEnv({
+      ...process.env,
+      AI_PROVIDER: "openrouter",
+      OPENROUTER_API_KEY: "test-openrouter-key",
+      OPENROUTER_MODEL: "test-openrouter-model",
+    });
+    const processor = createOrganizationAnalysisProcessor({
+      env: { ...env, OPENROUTER_API_KEY: undefined },
+    });
+    const job = await OrganizationAnalysisJob.create({
+      workspaceId: new Types.ObjectId(),
+      salesforceConnectionId: new Types.ObjectId(),
+      createdBy: new Types.ObjectId(),
+      status: "pending",
+    });
+    await processor.run(job._id.toString());
+    const after = await OrganizationAnalysisJob.findById(job._id).lean();
+    expect(after?.status).toBe("failed");
+    expect(after?.errorCode).toBe("OPENROUTER_NOT_CONFIGURED");
   });
 });

@@ -34,6 +34,17 @@ import { SalesforceLwcBundleMetadata } from "../../modules/salesforce/metadata/m
 import { SalesforceLwcResourceMetadata } from "../../modules/salesforce/metadata/models/salesforce-lwc-resource-metadata.model.js";
 import { OrganizationAnalysisJob } from "../../modules/organization-analysis/models/organization-analysis-job.model.js";
 import { OrganizationAnalysisFinding } from "../../modules/organization-analysis/models/organization-analysis-finding.model.js";
+import { Project } from "../../modules/projects/project.model.js";
+import { ProjectDocumentExtraction } from "../../modules/project-analysis/models/project-document-extraction.model.js";
+import { ProjectRequirementAnalysis } from "../../modules/project-analysis/models/project-requirement-analysis.model.js";
+import { ProjectStoryGeneration } from "../../modules/project-analysis/models/project-story-generation.model.js";
+import { ProjectUserStory } from "../../modules/project-analysis/models/project-user-story.model.js";
+import { ProjectTechnicalDesignJob } from "../../modules/project-analysis/models/project-technical-design-job.model.js";
+import { ProjectTechnicalDesign } from "../../modules/project-analysis/models/project-technical-design.model.js";
+import { ProjectTechnicalDesignVersion } from "../../modules/project-analysis/models/project-technical-design-version.model.js";
+import { ProjectCodeGenerationJob } from "../../modules/code-generation/models/project-code-generation-job.model.js";
+import { ProjectGeneratedArtifact } from "../../modules/code-generation/models/project-generated-artifact.model.js";
+import { ProjectGeneratedArtifactVersion } from "../../modules/code-generation/models/project-generated-artifact-version.model.js";
 
 export function getRegisteredModels() {
   return [
@@ -73,6 +84,17 @@ export function getRegisteredModels() {
     SalesforceLwcResourceMetadata,
     OrganizationAnalysisJob,
     OrganizationAnalysisFinding,
+    Project,
+    ProjectDocumentExtraction,
+    ProjectRequirementAnalysis,
+    ProjectStoryGeneration,
+    ProjectUserStory,
+    ProjectTechnicalDesignJob,
+    ProjectTechnicalDesign,
+    ProjectTechnicalDesignVersion,
+    ProjectCodeGenerationJob,
+    ProjectGeneratedArtifact,
+    ProjectGeneratedArtifactVersion,
   ];
 }
 

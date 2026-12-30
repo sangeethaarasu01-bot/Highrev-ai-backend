@@ -32,5 +32,11 @@ process.env.GOOGLE_CLIENT_SECRET = "test-google-client-secret";
 process.env.GOOGLE_OAUTH_CALLBACK_URL =
   "http://localhost:5000/api/auth/google/callback";
 process.env.EMAIL_PROVIDER = "console";
+process.env.AI_PROVIDER = "anthropic";
+process.env.ANTHROPIC_API_KEY = "test-anthropic-key";
+process.env.ANTHROPIC_MODEL = "claude-sonnet-4-20250514";
+process.env.ORGANIZATION_ANALYSIS_TIMEOUT_MS = "5000";
+process.env.ORGANIZATION_ANALYSIS_MAX_PROVIDER_RETRIES = "2";
+process.env.ORGANIZATION_ANALYSIS_RETRY_BASE_MS = "1";
 // Allow first-run MongoDB Memory Server binary download without hook timeouts (see vitest hookTimeout).
 process.env.MONGOMS_DOWNLOAD_TIMEOUT = "120000";

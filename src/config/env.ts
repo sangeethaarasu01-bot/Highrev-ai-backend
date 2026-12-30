@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isConfiguredApiKey } from "./ai-secrets.js";
 
 const envSchema = z.object({
   NODE_ENV: z
@@ -136,6 +137,13 @@ const envSchema = z.object({
     .positive()
     .max(50)
     .default(10),
+  AI_PROVIDER: z
+    .string()
+    .optional()
+    .transform((value) => value?.trim().toLowerCase() || "anthropic")
+    .pipe(z.enum(["openrouter", "anthropic"])),
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_MODEL: z.string().min(1).optional(),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   ANTHROPIC_MODEL: z.string().min(1).default("claude-sonnet-4-20250514"),
   ORGANIZATION_ANALYSIS_MAX_CONTEXT_CHARS: z.coerce
@@ -143,6 +151,54 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(120_000),
+  ORGANIZATION_ANALYSIS_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(90_000),
+  ORGANIZATION_ANALYSIS_MAX_PROVIDER_RETRIES: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(5)
+    .default(2),
+  ORGANIZATION_ANALYSIS_RETRY_BASE_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(8_000)
+    .default(400),
+  PROJECT_DOCUMENT_STORAGE_DIR: z
+    .string()
+    .min(1)
+    .default("data/project-documents"),
+  PROJECT_MAX_FILE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(10_485_760),
+  PROJECT_MAX_DOCUMENTS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(50)
+    .default(10),
+  PROJECT_ANALYSIS_MAX_CONTEXT_CHARS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(80_000),
+  PROJECT_ANALYSIS_MAX_CHUNKS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(20)
+    .default(8),
+  RATE_LIMIT_PROJECT_CREATE_MAX: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(20),
 }).transform((value) => ({
   ...value,
   SALESFORCE_OAUTH_SUCCESS_REDIRECT_URL:
@@ -165,6 +221,33 @@ const envSchema = z.object({
         code: z.ZodIssueCode.custom,
         message: 'EMAIL_FROM is required when EMAIL_PROVIDER=resend (e.g. "TekziIQ <noreply@example.com>")',
         path: ["EMAIL_FROM"],
+      });
+    }
+  }
+
+  if (value.AI_PROVIDER === "openrouter") {
+    if (!isConfiguredApiKey(value.OPENROUTER_API_KEY)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "OPENROUTER_API_KEY is required when AI_PROVIDER=openrouter",
+        path: ["OPENROUTER_API_KEY"],
+      });
+    }
+    if (!value.OPENROUTER_MODEL?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "OPENROUTER_MODEL is required when AI_PROVIDER=openrouter",
+        path: ["OPENROUTER_MODEL"],
+      });
+    }
+  }
+
+  if (value.AI_PROVIDER === "anthropic") {
+    if (!isConfiguredApiKey(value.ANTHROPIC_API_KEY)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "ANTHROPIC_API_KEY is required when AI_PROVIDER=anthropic",
+        path: ["ANTHROPIC_API_KEY"],
       });
     }
   }

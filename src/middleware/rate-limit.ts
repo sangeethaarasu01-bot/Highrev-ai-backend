@@ -35,3 +35,7 @@ export function createSalesforceConnectRateLimit(env: Env) {
 export function createSalesforceMetadataExtractRateLimit(env: Env) {
   return createLimiter(env, env.RATE_LIMIT_SALESFORCE_METADATA_EXTRACT_MAX);
 }
+
+export function createProjectCreateRateLimit(env: Env) {
+  return createLimiter(env, env.RATE_LIMIT_PROJECT_CREATE_MAX);
+}

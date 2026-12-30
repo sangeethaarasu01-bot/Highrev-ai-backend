@@ -1,5 +1,5 @@
 /**
- * Verifies organization analysis against live MongoDB (Claude optional).
+ * Verifies organization analysis against live MongoDB (selected AI provider optional).
  * Usage: npx tsx scripts/live-organization-analysis-verify.ts
  */
 import dotenv from "dotenv";
@@ -12,6 +12,10 @@ import { OrganizationAnalysisJob } from "../src/modules/organization-analysis/mo
 import { OrganizationAnalysisFinding } from "../src/modules/organization-analysis/models/organization-analysis-finding.model.js";
 import { createOrganizationAnalysisProcessor } from "../src/modules/organization-analysis/organization-analysis.processor.js";
 import type { ClaudeClient } from "../src/modules/organization-analysis/claude.client.js";
+import {
+  providerNotConfiguredCode,
+  resolveAnalysisAiProvider,
+} from "../src/modules/organization-analysis/analysis-ai.js";
 
 dotenv.config();
 
@@ -33,6 +37,16 @@ async function main() {
     maxChars: env.ORGANIZATION_ANALYSIS_MAX_CONTEXT_CHARS,
   });
 
+  let selectedProvider: string | undefined;
+  let selectedModel: string | undefined;
+  try {
+    const selected = resolveAnalysisAiProvider(env);
+    selectedProvider = selected.provider;
+    selectedModel = selected.model;
+  } catch {
+    selectedProvider = env.AI_PROVIDER;
+  }
+
   const report: Record<string, unknown> = {
     snapshotRefs: contextReport.snapshotRefs.map((item) => ({
       kind: item.snapshotKind,
@@ -42,10 +56,18 @@ async function main() {
     coverageGaps: contextReport.context.coverageGaps,
     counts: contextReport.context.counts,
     contextCharLength: JSON.stringify(contextReport.context).length,
-    anthropicConfigured: Boolean(env.ANTHROPIC_API_KEY?.trim()),
+    aiProvider: selectedProvider,
+    modelConfigured: Boolean(selectedModel),
   };
 
-  const processorNoKey = createOrganizationAnalysisProcessor({ env: { ...env, ANTHROPIC_API_KEY: undefined }, logger });
+  const missingKeyEnv =
+    env.AI_PROVIDER === "openrouter"
+      ? { ...env, OPENROUTER_API_KEY: undefined }
+      : { ...env, ANTHROPIC_API_KEY: undefined };
+  const processorNoKey = createOrganizationAnalysisProcessor({
+    env: missingKeyEnv,
+    logger,
+  });
   const missingKeyJob = await OrganizationAnalysisJob.create({
     workspaceId: connection.workspaceId,
     salesforceConnectionId: connection._id,
@@ -57,9 +79,13 @@ async function main() {
   report.missingApiKeyJob = {
     status: missingKeyAfter?.status,
     errorCode: missingKeyAfter?.errorCode,
+    expectedErrorCode: providerNotConfiguredCode(env.AI_PROVIDER),
   };
 
   const invalidMock: ClaudeClient = {
+    async completeJson() {
+      throw new Error("completeJson should not be called");
+    },
     async analyzeOrganizationMetadata() {
       return {
         analysisStatus: "complete",
@@ -85,7 +111,7 @@ async function main() {
   };
 
   const processorInvalid = createOrganizationAnalysisProcessor({
-    env: { ...env, ANTHROPIC_API_KEY: "test-key" },
+    env,
     logger,
     createClaude: () => invalidMock,
   });
@@ -102,8 +128,25 @@ async function main() {
     errorMessage: invalidAfter?.errorMessage?.slice(0, 120),
   };
 
-  if (env.ANTHROPIC_API_KEY?.trim()) {
-    const liveProcessor = createOrganizationAnalysisProcessor({ env, logger });
+  if (contextReport.snapshotRefs.length === 0) {
+    report.liveProviderJob = {
+      skipped: "No completed metadata snapshots are available",
+    };
+  } else if (!selectedModel) {
+    report.liveProviderJob = {
+      skipped: "Selected AI provider is not configured",
+    };
+  } else {
+    const liveProcessor = createOrganizationAnalysisProcessor({
+      env: {
+        ...env,
+        ORGANIZATION_ANALYSIS_TIMEOUT_MS: Math.max(
+          env.ORGANIZATION_ANALYSIS_TIMEOUT_MS,
+          180_000,
+        ),
+      },
+      logger,
+    });
     const liveJob = await OrganizationAnalysisJob.create({
       workspaceId: connection.workspaceId,
       salesforceConnectionId: connection._id,
@@ -117,15 +160,24 @@ async function main() {
           .select("title severity category componentApiName evidence")
           .lean()
       : null;
-    report.liveClaudeJob = {
+    report.liveProviderJob = {
+      provider: selectedProvider,
       status: liveAfter?.status,
       analysisStatus: liveAfter?.analysisStatus,
       findingCount: liveAfter?.findingCount,
       severityCounts: liveAfter?.severityCounts,
-      sampleFinding: findingSample,
+      modelId: liveAfter?.modelId,
+      errorCode: liveAfter?.errorCode,
+      errorMessage: liveAfter?.errorMessage?.slice(0, 200),
+      sampleFinding: findingSample
+        ? {
+            title: findingSample.title,
+            severity: findingSample.severity,
+            category: findingSample.category,
+            componentApiName: findingSample.componentApiName,
+          }
+        : null,
     };
-  } else {
-    report.liveClaudeJob = { skipped: "ANTHROPIC_API_KEY not configured" };
   }
 
   console.log(JSON.stringify(report, null, 2));

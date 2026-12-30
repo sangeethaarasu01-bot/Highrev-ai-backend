@@ -36,6 +36,8 @@ import type { SalesforceSecurityClient } from "./modules/salesforce/metadata/sal
 import type { SourceCodeStorage } from "./modules/salesforce/metadata/storage/source-code-storage.js";
 import { createOrganizationAnalysisRouter } from "./routes/organization-analysis.routes.js";
 import type { ClaudeClient } from "./modules/organization-analysis/claude.client.js";
+import { createProjectRouter } from "./routes/project.routes.js";
+import type { ProjectDocumentStorage } from "./modules/projects/project-document-storage.js";
 
 export type CreateAppDeps = {
   env: Env;
@@ -64,6 +66,7 @@ export type CreateAppDeps = {
     apiKey: string;
     model: string;
   }) => ClaudeClient;
+  projectDocumentStorage?: ProjectDocumentStorage;
 };
 
 export function createApp(deps: CreateAppDeps) {
@@ -163,6 +166,15 @@ export function createApp(deps: CreateAppDeps) {
     createOrganizationAnalysisRouter({
       env,
       logger,
+      claudeClientFactory: deps.claudeClientFactory,
+    }),
+  );
+  app.use(
+    "/api/projects",
+    createProjectRouter({
+      env,
+      logger,
+      projectDocumentStorage: deps.projectDocumentStorage,
       claudeClientFactory: deps.claudeClientFactory,
     }),
   );

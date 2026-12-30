@@ -1,8 +1,14 @@
 import type { Logger } from "pino";
+import { redactSecrets } from "../../config/ai-secrets.js";
 import type { Env } from "../../config/env.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { SalesforceConnection } from "../salesforce/salesforce-connection.model.js";
-import { createClaudeClient, type ClaudeClient } from "./claude.client.js";
+import {
+  createAnalysisAiClient,
+  providerNotConfiguredCode,
+  resolveAnalysisAiProvider,
+} from "./analysis-ai.js";
+import type { ClaudeClient } from "./claude.client.js";
 import { buildOrganizationMetadataContext } from "./metadata-context.builder.js";
 import { OrganizationAnalysisFinding } from "./models/organization-analysis-finding.model.js";
 import { OrganizationAnalysisJob } from "./models/organization-analysis-job.model.js";
@@ -38,16 +44,42 @@ function countSeverities(
   return counts;
 }
 
+function errorCodeFor(error: unknown): string {
+  if (!(error instanceof AppError)) {
+    return "ORGANIZATION_ANALYSIS_FAILED";
+  }
+  if (error.statusCode === 401) {
+    return "AI_PROVIDER_AUTH";
+  }
+  if (error.statusCode === 429) {
+    return "AI_PROVIDER_RATE_LIMIT";
+  }
+  if (error.statusCode === 504) {
+    return "AI_PROVIDER_TIMEOUT";
+  }
+  return String(error.statusCode);
+}
+
 export function createOrganizationAnalysisProcessor(
   deps: OrganizationAnalysisProcessorDeps,
 ) {
-  const resolveClaude =
-    deps.createClaude ??
-    ((input) =>
-      createClaudeClient({
-        apiKey: input.apiKey,
-        model: input.model,
-      }));
+  async function failJob(
+    jobId: string,
+    errorCode: string,
+    errorMessage: string,
+  ): Promise<void> {
+    await OrganizationAnalysisJob.updateOne(
+      { _id: jobId },
+      {
+        $set: {
+          status: "failed",
+          failedAt: new Date(),
+          errorMessage,
+          errorCode,
+        },
+      },
+    );
+  }
 
   async function run(jobId: string): Promise<void> {
     const job = await OrganizationAnalysisJob.findOneAndUpdate(
@@ -68,20 +100,23 @@ export function createOrganizationAnalysisProcessor(
       return;
     }
 
-    if (!deps.env.ANTHROPIC_API_KEY?.trim()) {
-      await OrganizationAnalysisJob.updateOne(
-        { _id: job._id },
-        {
-          $set: {
-            status: "failed",
-            failedAt: new Date(),
-            errorMessage: "Anthropic API key is not configured",
-            errorCode: "ANTHROPIC_NOT_CONFIGURED",
-          },
-        },
+    let selected;
+    try {
+      selected = resolveAnalysisAiProvider(deps.env);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "AI provider is not configured";
+      await failJob(
+        job._id.toString(),
+        providerNotConfiguredCode(deps.env.AI_PROVIDER),
+        message,
       );
       return;
     }
+
+    const secrets = [selected.apiKey];
 
     try {
       const connection = await SalesforceConnection.findOne({
@@ -107,12 +142,14 @@ export function createOrganizationAnalysisProcessor(
         );
       }
 
-      const claude = resolveClaude({
-        apiKey: deps.env.ANTHROPIC_API_KEY,
-        model: deps.env.ANTHROPIC_MODEL,
-      });
+      const client = deps.createClaude
+        ? deps.createClaude({
+            apiKey: selected.apiKey,
+            model: selected.model,
+          })
+        : createAnalysisAiClient(deps.env, selected);
 
-      const analysis = await claude.analyzeOrganizationMetadata({
+      const analysis = await client.analyzeOrganizationMetadata({
         orgLabel:
           connection.organizationName ??
           connection.username ??
@@ -150,29 +187,18 @@ export function createOrganizationAnalysisProcessor(
             metadataSnapshotRefs: snapshotRefs,
             findingCount: analysis.findings.length,
             severityCounts,
-            modelId: deps.env.ANTHROPIC_MODEL,
+            modelId: selected.model,
           },
         },
       );
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Organization analysis failed";
+      const message = redactSecrets(
+        error instanceof Error ? error.message : "Organization analysis failed",
+        secrets,
+      );
       deps.logger?.error({ jobId, error: message }, "Organization analysis failed");
 
-      await OrganizationAnalysisJob.updateOne(
-        { _id: jobId },
-        {
-          $set: {
-            status: "failed",
-            failedAt: new Date(),
-            errorMessage: message,
-            errorCode:
-              error instanceof AppError
-                ? String(error.statusCode)
-                : "ORGANIZATION_ANALYSIS_FAILED",
-          },
-        },
-      );
+      await failJob(jobId, errorCodeFor(error), message);
     }
   }
 

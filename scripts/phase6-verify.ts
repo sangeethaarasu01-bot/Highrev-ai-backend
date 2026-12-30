@@ -79,7 +79,9 @@ async function main() {
   console.log(
     JSON.stringify(
       {
+        aiProvider: env.AI_PROVIDER,
         anthropicConfigured: Boolean(env.ANTHROPIC_API_KEY?.trim()),
+        openrouterConfigured: Boolean(env.OPENROUTER_API_KEY?.trim()),
         anthropicModel: env.ANTHROPIC_MODEL,
         flowExplorerBackend: flowUi,
       },

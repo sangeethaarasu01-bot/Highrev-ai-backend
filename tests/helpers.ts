@@ -12,6 +12,7 @@ import type { SourceCodeStorage } from "../src/modules/salesforce/metadata/stora
 import type { SalesforceMetadataApiClient } from "../src/modules/salesforce/metadata/salesforce-metadata-api.client.js";
 import type { SalesforceSecurityClient } from "../src/modules/salesforce/metadata/salesforce-security.client.js";
 import type { ClaudeClient } from "../src/modules/organization-analysis/claude.client.js";
+import type { ProjectDocumentStorage } from "../src/modules/projects/project-document-storage.js";
 import { createMockSalesforceMetadataApiClient } from "./salesforce-metadata-mock-api.js";
 
 export const FRONTEND_ORIGIN = "http://localhost:3000";
@@ -41,6 +42,7 @@ type CreateTestAppOptions = {
     apiKey: string;
     model: string;
   }) => ClaudeClient;
+  projectDocumentStorage?: ProjectDocumentStorage;
 };
 
 export function createTestApp(
@@ -61,7 +63,8 @@ export function createTestApp(
       "salesforceSourceCodeStorage" in options ||
       "salesforceMetadataApiClientFactory" in options ||
       "salesforceSecurityClientFactory" in options ||
-      "claudeClientFactory" in options
+      "claudeClientFactory" in options ||
+      "projectDocumentStorage" in options
     ) {
       return options;
     }
@@ -83,6 +86,7 @@ export function createTestApp(
       (() => createMockSalesforceMetadataApiClient()),
     salesforceSecurityClientFactory: normalized.salesforceSecurityClientFactory,
     claudeClientFactory: normalized.claudeClientFactory,
+    projectDocumentStorage: normalized.projectDocumentStorage,
   });
 }
 
