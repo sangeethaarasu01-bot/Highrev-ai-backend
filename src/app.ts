@@ -38,6 +38,7 @@ import { createOrganizationAnalysisRouter } from "./routes/organization-analysis
 import type { ClaudeClient } from "./modules/organization-analysis/claude.client.js";
 import { createProjectRouter } from "./routes/project.routes.js";
 import { createTaskRouter } from "./routes/task.routes.js";
+import { createTestSuiteRouter } from "./routes/test-suite.routes.js";
 import type { SalesforceDeployClientFactory } from "./modules/deployment/salesforce-deploy.client.js";
 import type { ProjectDocumentStorage } from "./modules/projects/project-document-storage.js";
 
@@ -186,6 +187,13 @@ export function createApp(deps: CreateAppDeps) {
   app.use(
     "/api/tasks",
     createTaskRouter({
+      env,
+      projectDocumentStorage: deps.projectDocumentStorage,
+    }),
+  );
+  app.use(
+    "/api/test-suites",
+    createTestSuiteRouter({
       env,
       projectDocumentStorage: deps.projectDocumentStorage,
     }),

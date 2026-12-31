@@ -36,6 +36,7 @@ import { OrganizationAnalysisJob } from "../../modules/organization-analysis/mod
 import { OrganizationAnalysisFinding } from "../../modules/organization-analysis/models/organization-analysis-finding.model.js";
 import { Project } from "../../modules/projects/project.model.js";
 import { Task } from "../../modules/tasks/task.model.js";
+import { TestSuite } from "../../modules/test-suites/test-suite.model.js";
 import { ProjectDocumentExtraction } from "../../modules/project-analysis/models/project-document-extraction.model.js";
 import { ProjectRequirementAnalysis } from "../../modules/project-analysis/models/project-requirement-analysis.model.js";
 import { ProjectStoryGeneration } from "../../modules/project-analysis/models/project-story-generation.model.js";
@@ -88,6 +89,7 @@ export function getRegisteredModels() {
     OrganizationAnalysisFinding,
     Project,
     Task,
+    TestSuite,
     ProjectDocumentExtraction,
     ProjectRequirementAnalysis,
     ProjectStoryGeneration,
