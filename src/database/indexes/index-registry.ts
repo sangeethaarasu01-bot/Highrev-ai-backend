@@ -35,6 +35,7 @@ import { SalesforceLwcResourceMetadata } from "../../modules/salesforce/metadata
 import { OrganizationAnalysisJob } from "../../modules/organization-analysis/models/organization-analysis-job.model.js";
 import { OrganizationAnalysisFinding } from "../../modules/organization-analysis/models/organization-analysis-finding.model.js";
 import { Project } from "../../modules/projects/project.model.js";
+import { Task } from "../../modules/tasks/task.model.js";
 import { ProjectDocumentExtraction } from "../../modules/project-analysis/models/project-document-extraction.model.js";
 import { ProjectRequirementAnalysis } from "../../modules/project-analysis/models/project-requirement-analysis.model.js";
 import { ProjectStoryGeneration } from "../../modules/project-analysis/models/project-story-generation.model.js";
@@ -86,6 +87,7 @@ export function getRegisteredModels() {
     OrganizationAnalysisJob,
     OrganizationAnalysisFinding,
     Project,
+    Task,
     ProjectDocumentExtraction,
     ProjectRequirementAnalysis,
     ProjectStoryGeneration,
